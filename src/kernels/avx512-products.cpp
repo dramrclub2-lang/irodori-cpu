@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 
@@ -104,16 +105,18 @@ float quantize_32(const float * v, uint8_t * u) {
  * the same rounding as numeric.h's, so that the plain kernels multiply the same values.
  */
 struct Input {
-    std::vector<uint16_t> bf16;
-    std::vector<uint8_t> u8;
-    std::vector<float> scales;
+    // Left uninitialized, as every value is written: zero-filling them took 3% of the codec's time at int8 on 4 threads
+    // (2026-12-13).
+    std::unique_ptr<uint16_t[]> bf16;
+    std::unique_ptr<uint8_t[]> u8;
+    std::unique_ptr<float[]> scales;
     const void * x;
 
     Input(const Packed & w, const float * x_in, int64_t t) : x(x_in) {
         const int64_t in = w.in;
         if (w.format == Format::BF16) {
             const int64_t row = even(in);
-            bf16.assign((size_t) (t * row), 0);
+            bf16.reset(new uint16_t[(size_t) (t * row)]);
             parallel_for((t + kChunk - 1) / kChunk, [&](int64_t c) {
                 for (int64_t r = c * kChunk; r < std::min(t, (c + 1) * kChunk); r++) {
                     const float * xr = x_in + r * in;
@@ -121,13 +124,14 @@ struct Input {
                     int64_t i = 0;
                     for (; i + 16 <= in; i += 16) _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i), bf16_16(_mm512_loadu_ps(xr + i)));
                     for (; i < in; i++) dst[i] = bf16_bits(xr[i]);
+                    if (row > in) dst[in] = 0;
                 }
             });
-            x = bf16.data();
+            x = bf16.get();
         } else if (w.format == Format::Int8) {
             const int64_t nb = blocks(in), row = nb * kBlock;
-            u8.resize((size_t) (t * row));
-            scales.resize((size_t) (t * nb));
+            u8.reset(new uint8_t[(size_t) (t * row)]);
+            scales.reset(new float[(size_t) (t * nb)]);
             parallel_for((t + kChunk - 1) / kChunk, [&](int64_t c) {
                 for (int64_t r = c * kChunk; r < std::min(t, (c + 1) * kChunk); r++) {
                     for (int64_t j = 0; j < nb; j++) {
@@ -143,7 +147,7 @@ struct Input {
                     }
                 }
             });
-            x = u8.data();
+            x = u8.get();
         }
     }
 };
@@ -410,7 +414,7 @@ void pack(const Source & w, Format format, Packed & p) {
 void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) {
     if (w.k > 8) throw std::logic_error("convolutions wider than 8 taps are not written");
     const Input in(w, x, t);
-    Product p{y, w.out, t, &w, bias, in.scales.data(), {}, (int) w.k};
+    Product p{y, w.out, t, &w, bias, in.scales.get(), {}, (int) w.k};
     const int64_t pad = (w.k - 1) * dilation / 2;
     for (int64_t tap = 0; tap < w.k; tap++) {
         const int64_t offset = tap * dilation - pad;
@@ -426,7 +430,7 @@ void conv_transpose(const float * x, int64_t t, const Packed & w, const float * 
     const int64_t half = stride / 2;
     std::vector<Product> ps;
     for (int64_t j = 0; j < stride; j++) {
-        Product p{y + j * w.out, stride * w.out, t, &w, bias, in.scales.data(), {}, 2};
+        Product p{y + j * w.out, stride * w.out, t, &w, bias, in.scales.get(), {}, 2};
         p.terms[0] = {in.x, 0, 0, t, j + half};
         p.terms[1] = j < half ? Term{in.x, -1, 1, t, j + half + stride} : Term{in.x, 1, 0, t - 1, j - half};
         ps.push_back(p);

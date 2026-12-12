@@ -180,12 +180,13 @@ void conv_transpose(const float * x, int64_t t, const Packed & w, const float * 
     }
 }
 
-void snake(float * x, int64_t t, int64_t c, const float * alpha, const float * inv_alpha) {
+void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha) {
     for (int64_t n = 0; n < t; n++) {
-        float * xn = x + n * c;
+        const float * xn = x + n * c;
+        float * yn = y + n * c;
         for (int64_t i = 0; i < c; i++) {
             const float s = std::sin(xn[i] * alpha[i]);
-            xn[i] += s * s * inv_alpha[i];
+            yn[i] = xn[i] + s * s * inv_alpha[i];
         }
     }
 }

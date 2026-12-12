@@ -140,7 +140,8 @@ Build with `cmake -B build && cmake --build build -j`.
 
   Two threads run 1.2 to 1.3 times as fast as one. Against the development machine under `CPUQuota=150%` with 2
   threads (3.25 at int8, 1.68 at f32, above), Muse runs at 0.35 of its speed at int8 and 0.40 at f32: the codec, whose
-  snakes take the same time at every precision, is 71% of the time at int8, so int8 gains less here.
+  work outside the products takes the same time at every precision, is 71% of the time at int8, so int8 gains less
+  here. These runs predate the codec's buffers being reused (Codec, below).
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
@@ -252,7 +253,8 @@ time):
 | Codec | 45.3 s (68.4%) | 367 | 70% | 45.4 s (10.7%) | 367 | 70% |
 
 RTFx 2.29 and 0.357 in this run. The sampling's and the codec's products run at 70 to 85% of the float32 peak, so a
-faster float32 kernel has little left to take; the codec's snakes are most of the rest of its time. Short sentences
+faster float32 kernel has little left to take; the rest of the codec's time went to its buffers and its snakes (Codec,
+below). Short sentences
 keep the text encoder's products small, at a third of the peak. What remains is a cheaper multiply-add:
 `--precision bf16` and `int8`.
 
@@ -301,7 +303,7 @@ Against the peak of the instruction each precision runs on (`bench/share.py`), t
 81% of the float32 FMA's at f32, 61 to 66% of vdpbf16ps's at bf16 and 43 to 46% of vpdpbusd's at int8, and the
 codec's at 66%, 43% and 29%: int8 pays a scale and a conversion per block of 32 inputs, its tiles keep 6 rows, and each
 product's input is rounded or quantized once, so the products gain less than the instructions' 2 and 4 times; the
-codec's snakes take the same time at every precision. Run alternately with cf00caf's worker, before the precisions, f32 is
+codec's work outside the products takes the same time at every precision. Run alternately with cf00caf's worker, before the precisions, f32 is
 1.5% slower (RTFx 2.18 against 2.22 on v5-Small-MF, sampling and codec alike); the cause is not yet found.
 
 ### Load
@@ -321,6 +323,36 @@ every thread and converted 16 at a time. The audio and voice files came out equa
 
 From disk, the page cache dropped, a Q8_0 load took 4.55 s before and after: the disk (about 370 MB/s) sets the
 pace, and `madvise(MADV_WILLNEED)` over the file gained nothing, so it was not kept.
+
+### Codec
+
+Where the codec's time went, timed around each of its operations on the development machine under `CPUQuota=150%`
+with 2 threads, the 20 sentences of the baseline script, v5-Small-MF at 4 steps (2026-12-13, irodori-cpu e31507e):
+
+| Work | int8 (Q8_0 file) | f32 (F16 file) |
+|---|---|---|
+| conv1d | 14.16 s (47.9%) | 36.73 s (65.1%) |
+| A new zero-filled buffer for each layer | 6.84 s (23.2%) | 6.95 s (12.3%) |
+| Snake | 3.46 s (11.7%) | 3.76 s (6.7%) |
+| Transposed convolution | 2.21 s (7.5%) | 5.93 s (10.5%) |
+| Copying the input of each residual unit | 1.99 s (6.7%) | 2.10 s (3.7%) |
+| Residual add, on one thread | 0.84 s (2.8%) | 0.89 s (1.6%) |
+
+The codec now keeps three buffers of its largest layer for a sentence, left uninitialized; the snake writes into the
+next layer's input, and the residual add runs on every thread. The products' rounded inputs are left uninitialized
+too. Run alternately with e31507e, 3 rounds each, on the same machine and sentences (booted 2026-12-12 15:55 UTC,
+AVX-512 kernels, steal 0%), the medians and, for the codec, the seconds summed over the sentences:
+
+| Run | RTFx before | RTFx after | Codec before | Codec after | Peak memory before / after |
+|---|---|---|---|---|---|
+| int8, under `CPUQuota=150%`, 2 threads | 3.315 | 3.798 | 31.32 s | 25.45 s | 2,443 / 2,151 MiB |
+| f32, same | 1.736 | 1.848 | 58.14 s | 52.97 s | 3,191 / 3,191 MiB |
+| int8, 4 threads | 4.106 | 5.728 | 26.93 s | 16.63 s | 2,444 / 2,152 MiB |
+| f32, 4 threads | 2.243 | 2.571 | 46.48 s | 37.78 s | 3,191 / 3,191 MiB |
+
+The rounds of each build were within 3% of each other. The products' inputs alone gained 3% of the codec's time at int8
+on 4 threads and nothing beyond the spread in the other runs. The checks gave the same values to every digit printed,
+and `say` the same audio byte for byte at every precision. The sampling's time did not move.
 
 ### Voices from a caption
 
@@ -343,8 +375,10 @@ within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
 - int8's products run at 29 to 46% of vpdpbusd's peak, bf16's at 43 to 66% of vdpbf16ps's (above).
 - On mf-long the predicted length is 611 frames where the official code gives 610.
 - On Muse the codec takes 71% of a long text's time at int8 (above), where the 1.5-CPU runs on the development machine
-  had led us to expect RTFx near 1.4 and Muse gave 1.11 to 1.18. The codec's snakes and its int8 products (29% of
-  vpdpbusd's peak) are what to speed up next for Muse.
+  had led us to expect RTFx near 1.4 and Muse gave 1.11 to 1.18. Those runs predate the codec's reused buffers
+  (Codec, above), which cut the codec's time by 19% at int8 under the same quota on the development machine; Muse is not yet
+  measured with them. What remains of the codec at int8 is its products (29% of vpdpbusd's peak), the snakes, and
+  `parallel_for`, which starts and joins its threads on every call, hundreds of times a sentence.
 - On Muse a load from disk still takes about 6 s, and the first request after it spends about 1.2 s more in the text
   stage. That stage probably reads the text encoders' embedding rows from the file, which `release()` let the system
   drop; not checked. Why one `say` of 0.1.0 took 14 s where a worker was ready in 5.2 s is not known.

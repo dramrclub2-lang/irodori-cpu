@@ -46,15 +46,16 @@ __m512 sin_ps(__m512 x) {
     return _mm512_mask_sub_ps(v, _mm512_test_epi32_mask(q, _mm512_set1_epi32(2)), _mm512_setzero_ps(), v);
 }
 
-void snake(float * x, int64_t t, int64_t c, const float * alpha, const float * inv_alpha) {
+void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha) {
     parallel_for((t + kChunk - 1) / kChunk, [&](int64_t chunk) {
         for (int64_t n = chunk * kChunk; n < std::min(t, (chunk + 1) * kChunk); n++) {
-            float * xn = x + n * c;
+            const float * xn = x + n * c;
+            float * yn = y + n * c;
             for (int64_t i = 0; i < c; i += 16) {
                 const __mmask16 m = lanes(c - i);
                 const __m512 v = _mm512_maskz_loadu_ps(m, xn + i);
                 const __m512 s = sin_ps(_mm512_mul_ps(v, _mm512_maskz_loadu_ps(m, alpha + i)));
-                _mm512_mask_storeu_ps(xn + i, m, _mm512_fmadd_ps(_mm512_mul_ps(s, s), _mm512_maskz_loadu_ps(m, inv_alpha + i), v));
+                _mm512_mask_storeu_ps(yn + i, m, _mm512_fmadd_ps(_mm512_mul_ps(s, s), _mm512_maskz_loadu_ps(m, inv_alpha + i), v));
             }
         }
     });

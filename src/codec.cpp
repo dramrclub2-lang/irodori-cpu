@@ -1,8 +1,11 @@
 #include "codec.h"
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
+#include "parallel.h"
 #include "stages.h"
 
 namespace irodori {
@@ -10,6 +13,7 @@ namespace irodori {
 namespace {
 
 constexpr int kResidualUnits = 3;
+constexpr int64_t kAddChunk = 1 << 16;
 
 }  // namespace
 
@@ -75,54 +79,66 @@ Codec::Snake Codec::snake(const std::string & name) const {
 std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage & stage) const {
     if (latent.size() % latent_dim_ != 0) throw std::runtime_error("the latent is not whole frames");
     int64_t t = (int64_t) latent.size() / latent_dim_;
-    auto run = [&](const Conv & c, const std::vector<float> & x, int64_t dilation = 1) {
-        std::vector<float> y((size_t) (t * c.out));
-        count_macs((double) t * c.in * c.out * c.k);
-        k_.conv1d(x.data(), t, c.w, c.bias, dilation, y.data());
-        return y;
-    };
-    auto apply = [&](const Snake & s, std::vector<float> & x, int64_t c) { k_.snake(x.data(), t, c, s.alpha, s.inv_alpha); };
-    auto report = [&](const char * name, const std::vector<float> & x, int64_t c) {
-        if (stage) stage(name, x, t, c);
-    };
-
     const Conv & in_proj = conv("codec.dec.in_proj");
     if (in_proj.in != latent_dim_) throw std::runtime_error("codec.dec.in_proj does not read the latent");
-    std::vector<float> x = run(in_proj, latent);
-    report("codec_in", x, in_proj.out);
     const Conv & conv_in = conv("codec.dec.conv_in");
-    x = run(conv_in, x);
+    int64_t most = t * std::max(in_proj.out, conv_in.out);
+    for (size_t b = 0, s = 1; b < rates_.size(); b++) {
+        s *= rates_[b];
+        most = std::max(most, t * (int64_t) s * conv("codec.dec.blk." + std::to_string(b) + ".up").out);
+    }
+    // Three buffers of the largest layer's output, reused by every layer and left uninitialized, since each kernel
+    // writes all of its output: a zero-filled vector for each layer took 23% of the codec's time at int8 under 1.5 CPUs
+    // (2026-12-13).
+    std::unique_ptr<float[]> buffers[3] = {std::unique_ptr<float[]>(new float[(size_t) most]),
+                                           std::unique_ptr<float[]>(new float[(size_t) most]),
+                                           std::unique_ptr<float[]>(new float[(size_t) most])};
+    float * x = buffers[0].get();
+    float * a = buffers[1].get();
+    float * h = buffers[2].get();
+    auto run = [&](const Conv & c, const float * in, float * y, int64_t dilation = 1) {
+        count_macs((double) t * c.in * c.out * c.k);
+        k_.conv1d(in, t, c.w, c.bias, dilation, y);
+    };
+    auto apply = [&](const Snake & s, const float * in, float * y, int64_t c) { k_.snake(in, y, t, c, s.alpha, s.inv_alpha); };
+    auto report = [&](const char * name, const float * y, int64_t c) {
+        if (stage) stage(name, y, t, c);
+    };
+
+    run(in_proj, latent.data(), a);
+    report("codec_in", a, in_proj.out);
+    run(conv_in, a, x);
     int64_t c = conv_in.out;
     report("codec_conv_in", x, c);
 
     for (size_t b = 0; b < rates_.size(); b++) {
         const std::string blk = "codec.dec.blk." + std::to_string(b);
-        apply(snake(blk + ".snake"), x, c);
+        apply(snake(blk + ".snake"), x, a, c);
         const Conv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
-        std::vector<float> u((size_t) (t * rates_[b] * up.out));
         count_macs((double) t * rates_[b] * 2 * c * up.out);
-        k_.conv_transpose(x.data(), t, up.w, up.bias, rates_[b], u.data());
-        x.swap(u);
+        k_.conv_transpose(a, t, up.w, up.bias, rates_[b], x);
         t *= rates_[b];
         c = up.out;
-        std::vector<float> h;
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
-            h = x;
-            apply(snake(res + ".snake1"), h, c);
-            h = run(conv(res + ".conv1"), h, dilation);
-            apply(snake(res + ".snake2"), h, c);
-            h = run(conv(res + ".conv2"), h);
-            for (size_t i = 0; i < x.size(); i++) x[i] += h[i];
+            apply(snake(res + ".snake1"), x, a, c);
+            run(conv(res + ".conv1"), a, h, dilation);
+            apply(snake(res + ".snake2"), h, h, c);
+            run(conv(res + ".conv2"), h, a);
+            const int64_t n = t * c;
+            parallel_for((n + kAddChunk - 1) / kAddChunk, [&](int64_t i) {
+                for (int64_t k = i * kAddChunk; k < std::min(n, (i + 1) * kAddChunk); k++) x[k] += a[k];
+            });
         }
         report(("codec_block" + std::to_string(b)).c_str(), x, c);
     }
 
-    apply(snake("codec.dec.out_snake"), x, c);
+    apply(snake("codec.dec.out_snake"), x, a, c);
     const Conv & out = conv("codec.dec.conv_out");
     if (out.out != 1) throw std::runtime_error("codec.dec.conv_out does not give one channel");
-    std::vector<float> samples = run(out, x);
+    std::vector<float> samples((size_t) t);
+    run(out, a, samples.data());
     for (float & s : samples) s = std::tanh(s);
     return samples;
 }

@@ -16,7 +16,7 @@ public:
     Codec(const Gguf & model, const Kernels & kernels);
 
     /** Called with each stage's output, [T, C] time-major, for checks. */
-    using Stage = std::function<void(const std::string & name, const std::vector<float> & x, int64_t t, int64_t c)>;
+    using Stage = std::function<void(const std::string & name, const float * x, int64_t t, int64_t c)>;
 
     /** The samples of latent[frames, 32], decoded at once: frames * hop of them. */
     std::vector<float> decode(const std::vector<float> & latent, const Stage & stage = nullptr) const;

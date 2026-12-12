@@ -80,7 +80,7 @@ std::vector<float> CodecEncoder::run(const std::string & name, const std::vector
 }
 
 void CodecEncoder::snake(const std::string & name, std::vector<float> & x, int64_t t, int64_t c) const {
-    k_.snake(x.data(), t, c, m_.tensor(name + ".alpha").f32(), m_.tensor(name + ".inv_alpha").f32());
+    k_.snake(x.data(), x.data(), t, c,m_.tensor(name + ".alpha").f32(), m_.tensor(name + ".inv_alpha").f32());
 }
 
 std::vector<float> CodecEncoder::encode_frames(const std::vector<float> & samples) const {

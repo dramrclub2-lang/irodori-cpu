@@ -65,10 +65,10 @@ int main(int argc, char ** argv) {
             const size_t n = (size_t) (xs.shape[1] * xs.shape[2]);
             const std::vector<float> latent(xs.data.end() - (ptrdiff_t) n, xs.data.end());
             std::printf("%s: %lld frames\n", dir.c_str(), (long long) xs.shape[1]);
-            const std::vector<float> samples = codec.decode(latent, [&](const std::string & name, const std::vector<float> & x, int64_t t, int64_t c) {
+            const std::vector<float> samples = codec.decode(latent, [&](const std::string & name, const float * x, int64_t t, int64_t c) {
                 const std::string path = dir + "/" + name + ".npy";
                 if (!std::filesystem::exists(path)) return;
-                const Diff d = compare(x, read_npy(path).data, t, c);
+                const Diff d = compare(std::vector<float>(x, x + t * c), read_npy(path).data, t, c);
                 std::printf("  %-16s SNR %6.1f dB, max |diff| %.2e\n", name.c_str(), d.snr_db, d.max_abs);
             });
             const Diff d = compare(samples, read_npy(dir + "/wav.npy").data, (int64_t) samples.size(), 1);

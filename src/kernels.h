@@ -60,7 +60,8 @@ struct Kernels {
     /** y[T * s, out] = the transposed convolution of x[T, in] of width 2s, stride s and padding s / 2, plus bias. */
     void (*conv_transpose)(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y);
 
-    void (*snake)(float * x, int64_t t, int64_t c, const float * alpha, const float * inv_alpha);
+    /** y[T, C] = x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel; y may be x. */
+    void (*snake)(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha);
 
     /**
      * y[n_q, heads * head_dim] = softmax(scale q k^T) v for each head, over q[n_q, heads * head_dim] and k and
