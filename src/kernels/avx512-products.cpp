@@ -102,7 +102,8 @@ float quantize_32(const float * v, uint8_t * u) {
 
 /**
  * The input of a product in the weight's format: float32 as given, BF16 pairs, or int8 blocks offset to unsigned, by
- * the same rounding as numeric.h's, so that the plain kernels multiply the same values.
+ * the same rounding as numeric.h's, so that the plain kernels multiply the same values. With `pre`, of the snake of x,
+ * taken a row at a time as it is rounded, which spares writing it out and reading it back.
  */
 struct Input {
     // Left uninitialized, as every value is written: zero-filling them took 3% of the codec's time at int8 on 4 threads
@@ -112,14 +113,21 @@ struct Input {
     std::unique_ptr<float[]> scales;
     const void * x;
 
-    Input(const Packed & w, const float * x_in, int64_t t) : x(x_in) {
+    Input(const Packed & w, const float * x_in, int64_t t, const Snake * pre = nullptr) : x(x_in) {
         const int64_t in = w.in;
+        // Row r of the input, through the chunk's buffer when it is a snake's.
+        auto row_of = [&](int64_t r, float * snaked) -> const float * {
+            if (!pre) return x_in + r * in;
+            snake_row(x_in + r * in, snaked, in, *pre);
+            return snaked;
+        };
         if (w.format == Format::BF16) {
             const int64_t row = even(in);
             bf16.reset(new uint16_t[(size_t) (t * row)]);
             parallel_for((t + kChunk - 1) / kChunk, [&](int64_t c) {
+                const std::unique_ptr<float[]> snaked(pre ? new float[(size_t) in] : nullptr);
                 for (int64_t r = c * kChunk; r < std::min(t, (c + 1) * kChunk); r++) {
-                    const float * xr = x_in + r * in;
+                    const float * xr = row_of(r, snaked.get());
                     uint16_t * dst = &bf16[(size_t) (r * row)];
                     int64_t i = 0;
                     for (; i + 16 <= in; i += 16) _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i), bf16_16(_mm512_loadu_ps(xr + i)));
@@ -133,10 +141,12 @@ struct Input {
             u8.reset(new uint8_t[(size_t) (t * row)]);
             scales.reset(new float[(size_t) (t * nb)]);
             parallel_for((t + kChunk - 1) / kChunk, [&](int64_t c) {
+                const std::unique_ptr<float[]> snaked(pre ? new float[(size_t) in] : nullptr);
                 for (int64_t r = c * kChunk; r < std::min(t, (c + 1) * kChunk); r++) {
+                    const float * xr = row_of(r, snaked.get());
                     for (int64_t j = 0; j < nb; j++) {
                         uint8_t * u = &u8[(size_t) (r * row + j * kBlock)];
-                        const float * v = x_in + r * in + j * kBlock;
+                        const float * v = xr + j * kBlock;
                         if ((j + 1) * kBlock <= in) {
                             scales[(size_t) (r * nb + j)] = quantize_32(v, u);
                             continue;
@@ -411,9 +421,11 @@ void pack(const Source & w, Format format, Packed & p) {
     p.values = p.store.data();
 }
 
-void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) {
+namespace {
+
+void convolve(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y, const Snake * pre) {
     if (w.k > 8) throw std::logic_error("convolutions wider than 8 taps are not written");
-    const Input in(w, x, t);
+    const Input in(w, x, t, pre);
     Product p{y, w.out, t, &w, bias, in.scales.get(), {}, (int) w.k};
     const int64_t pad = (w.k - 1) * dilation / 2;
     for (int64_t tap = 0; tap < w.k; tap++) {
@@ -423,10 +435,11 @@ void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, in
     run({p});
 }
 
-void conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y) {
+void convolve_transposed(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y,
+                         const Snake * pre) {
     // Output sample f * s + j of phase j is tap j + s/2 of input frame f, plus tap j + s/2 + s of frame f - 1 in the
     // first half of the phases or tap j - s/2 of frame f + 1 in the second: two terms per phase.
-    const Input in(w, x, t);
+    const Input in(w, x, t, pre);
     const int64_t half = stride / 2;
     std::vector<Product> ps;
     for (int64_t j = 0; j < stride; j++) {
@@ -436,6 +449,32 @@ void conv_transpose(const float * x, int64_t t, const Packed & w, const float * 
         ps.push_back(p);
     }
     run(ps);
+}
+
+bool rounds_input(const Packed & w) { return w.format == Format::BF16 || w.format == Format::Int8; }
+
+}  // namespace
+
+void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) {
+    convolve(x, t, w, bias, dilation, y, nullptr);
+}
+
+void conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y) {
+    convolve_transposed(x, t, w, bias, stride, y, nullptr);
+}
+
+void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                  int64_t dilation, float * y) {
+    if (rounds_input(w)) return convolve(x, t, w, bias, dilation, y, &s);
+    snake(x, work, t, w.in, s.alpha, s.inv_alpha);
+    convolve(work, t, w, bias, dilation, y, nullptr);
+}
+
+void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                          int64_t stride, float * y) {
+    if (rounds_input(w)) return convolve_transposed(x, t, w, bias, stride, y, &s);
+    snake(x, work, t, w.in, s.alpha, s.inv_alpha);
+    convolve_transposed(work, t, w, bias, stride, y, nullptr);
 }
 
 }  // namespace avx512

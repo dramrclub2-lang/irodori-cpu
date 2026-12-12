@@ -191,6 +191,18 @@ void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha
     }
 }
 
+void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                  int64_t dilation, float * y) {
+    snake(x, work, t, w.in, s.alpha, s.inv_alpha);
+    conv1d(work, t, w, bias, dilation, y);
+}
+
+void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                          int64_t stride, float * y) {
+    snake(x, work, t, w.in, s.alpha, s.inv_alpha);
+    conv_transpose(work, t, w, bias, stride, y);
+}
+
 void attention(const float * q, int64_t n_q, const float * k, const float * v, int64_t n_kv, int64_t heads,
                int64_t head_dim, float scale, float * y) {
     const int64_t width = heads * head_dim;
@@ -228,7 +240,8 @@ void sigmoid_gate(float * y, const float * g, int64_t n) {
 }  // namespace
 
 const Kernels & plain_kernels() {
-    static const Kernels k{"plain", Precision::F32, pack, conv1d, conv_transpose, snake, attention, swiglu, sigmoid_gate};
+    static const Kernels k{"plain", Precision::F32, pack, conv1d, conv_transpose, snake, snake_conv1d,
+                           snake_conv_transpose, attention, swiglu, sigmoid_gate};
     return k;
 }
 

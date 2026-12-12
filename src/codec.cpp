@@ -4,6 +4,7 @@
 #include <cmath>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include "parallel.h"
 #include "stages.h"
@@ -72,7 +73,7 @@ const Codec::Conv & Codec::conv(const std::string & name) const {
     return it->second;
 }
 
-Codec::Snake Codec::snake(const std::string & name) const {
+Snake Codec::snake(const std::string & name) const {
     return {m_.tensor(name + ".alpha").f32(), m_.tensor(name + ".inv_alpha").f32()};
 }
 
@@ -96,11 +97,15 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     float * x = buffers[0].get();
     float * a = buffers[1].get();
     float * h = buffers[2].get();
-    auto run = [&](const Conv & c, const float * in, float * y, int64_t dilation = 1) {
+    auto run = [&](const Conv & c, const float * in, float * y) {
         count_macs((double) t * c.in * c.out * c.k);
-        k_.conv1d(in, t, c.w, c.bias, dilation, y);
+        k_.conv1d(in, t, c.w, c.bias, 1, y);
     };
-    auto apply = [&](const Snake & s, const float * in, float * y, int64_t c) { k_.snake(in, y, t, c, s.alpha, s.inv_alpha); };
+    // The snake of `in`, then the convolution; work takes the snake where the products multiply float32.
+    auto snake_run = [&](const Snake & s, const Conv & c, const float * in, float * work, float * y, int64_t dilation = 1) {
+        count_macs((double) t * c.in * c.out * c.k);
+        k_.snake_conv1d(in, t, s, work, c.w, c.bias, dilation, y);
+    };
     auto report = [&](const char * name, const float * y, int64_t c) {
         if (stage) stage(name, y, t, c);
     };
@@ -113,19 +118,17 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
 
     for (size_t b = 0; b < rates_.size(); b++) {
         const std::string blk = "codec.dec.blk." + std::to_string(b);
-        apply(snake(blk + ".snake"), x, a, c);
         const Conv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
         count_macs((double) t * rates_[b] * 2 * c * up.out);
-        k_.conv_transpose(a, t, up.w, up.bias, rates_[b], x);
+        k_.snake_conv_transpose(x, t, snake(blk + ".snake"), x, up.w, up.bias, rates_[b], a);
+        std::swap(x, a);
         t *= rates_[b];
         c = up.out;
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
-            apply(snake(res + ".snake1"), x, a, c);
-            run(conv(res + ".conv1"), a, h, dilation);
-            apply(snake(res + ".snake2"), h, h, c);
-            run(conv(res + ".conv2"), h, a);
+            snake_run(snake(res + ".snake1"), conv(res + ".conv1"), x, a, h, dilation);
+            snake_run(snake(res + ".snake2"), conv(res + ".conv2"), h, h, a);
             const int64_t n = t * c;
             parallel_for((n + kAddChunk - 1) / kAddChunk, [&](int64_t i) {
                 for (int64_t k = i * kAddChunk; k < std::min(n, (i + 1) * kAddChunk); k++) x[k] += a[k];
@@ -134,11 +137,10 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         report(("codec_block" + std::to_string(b)).c_str(), x, c);
     }
 
-    apply(snake("codec.dec.out_snake"), x, a, c);
     const Conv & out = conv("codec.dec.conv_out");
     if (out.out != 1) throw std::runtime_error("codec.dec.conv_out does not give one channel");
     std::vector<float> samples((size_t) t);
-    run(out, a, samples.data());
+    snake_run(snake("codec.dec.out_snake"), out, x, x, samples.data());
     for (float & s : samples) s = std::tanh(s);
     return samples;
 }

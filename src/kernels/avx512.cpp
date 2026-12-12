@@ -26,39 +26,6 @@ __mmask16 lanes(int64_t n) { return n >= 16 ? (__mmask16) 0xffff : n <= 0 ? (__m
 
 constexpr int64_t kChunk = 96;
 
-// sin^2 x for |x| below about 1e4: x - q pi/2 = r in three parts, then sin r by the minimax polynomial of Cephes's sinf
-// on [-pi/4, pi/4], squared, and for odd q cos^2 r = 1 - sin^2 r, which is at least 1/2 there: one polynomial, where
-// sin x needs sin r's and cos r's.
-__m512 sin2_ps(__m512 x) {
-    const __m512 qf = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(0.63661977236758134f)),
-                                           _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m512i q = _mm512_cvtps_epi32(qf);
-    __m512 r = _mm512_fnmadd_ps(qf, _mm512_set1_ps(1.5703125f), x);
-    r = _mm512_fnmadd_ps(qf, _mm512_set1_ps(4.837512969970703125e-4f), r);
-    r = _mm512_fnmadd_ps(qf, _mm512_set1_ps(7.54978995489188216e-8f), r);
-    const __m512 r2 = _mm512_mul_ps(r, r);
-    __m512 s = _mm512_fmadd_ps(r2, _mm512_set1_ps(-1.9515295891e-4f), _mm512_set1_ps(8.3321608736e-3f));
-    s = _mm512_fmadd_ps(s, r2, _mm512_set1_ps(-1.6666654611e-1f));
-    s = _mm512_fmadd_ps(_mm512_mul_ps(s, r2), r, r);
-    const __m512 s2 = _mm512_mul_ps(s, s);
-    return _mm512_mask_sub_ps(s2, _mm512_test_epi32_mask(q, _mm512_set1_epi32(1)), _mm512_set1_ps(1.0f), s2);
-}
-
-void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha) {
-    parallel_for((t + kChunk - 1) / kChunk, [&](int64_t chunk) {
-        for (int64_t n = chunk * kChunk; n < std::min(t, (chunk + 1) * kChunk); n++) {
-            const float * xn = x + n * c;
-            float * yn = y + n * c;
-            for (int64_t i = 0; i < c; i += 16) {
-                const __mmask16 m = lanes(c - i);
-                const __m512 v = _mm512_maskz_loadu_ps(m, xn + i);
-                const __m512 s2 = sin2_ps(_mm512_mul_ps(v, _mm512_maskz_loadu_ps(m, alpha + i)));
-                _mm512_mask_storeu_ps(yn + i, m, _mm512_fmadd_ps(s2, _mm512_maskz_loadu_ps(m, inv_alpha + i), v));
-            }
-        }
-    });
-}
-
 // e^x to within a few ulp: 2^n times e^r for r = x - n ln 2 in two parts, by the polynomial of Cephes's expf.
 __m512 exp_ps(__m512 x) {
     x = _mm512_min_ps(_mm512_max_ps(x, _mm512_set1_ps(-87.3f)), _mm512_set1_ps(88.7f));
@@ -194,8 +161,21 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
 
 }  // namespace
 
+namespace avx512 {
+
+void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha) {
+    parallel_for((t + kChunk - 1) / kChunk, [&](int64_t chunk) {
+        for (int64_t n = chunk * kChunk; n < std::min(t, (chunk + 1) * kChunk); n++) {
+            snake_row(x + n * c, y + n * c, c, {alpha, inv_alpha});
+        }
+    });
+}
+
+}  // namespace avx512
+
 const Kernels & avx512_kernels() {
-    static const Kernels k{"avx512", Precision::F32, avx512::pack, avx512::conv1d, avx512::conv_transpose, snake, attention, swiglu, sigmoid_gate};
+    static const Kernels k{"avx512", Precision::F32, avx512::pack, avx512::conv1d, avx512::conv_transpose, avx512::snake,
+                           avx512::snake_conv1d, avx512::snake_conv_transpose, attention, swiglu, sigmoid_gate};
     return k;
 }
 

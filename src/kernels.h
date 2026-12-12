@@ -45,6 +45,12 @@ struct Packed {
     std::vector<int32_t> sums;    // int8, AVX-512's layout: 128 times the sum of each such block's values
 };
 
+/** The snake activation, x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel. */
+struct Snake {
+    const float * alpha;
+    const float * inv_alpha;
+};
+
 /*
  * Activations are time-major: a [T, C] array holds frame t's C channels at x + t * C.
  */
@@ -62,6 +68,16 @@ struct Kernels {
 
     /** y[T, C] = x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel; y may be x. */
     void (*snake)(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha);
+
+    /**
+     * conv1d and conv_transpose of the snake of x. Where a product multiplies float32, the snake is written to work
+     * [T, in] first, which may be x itself; where it rounds its input, the snake is taken as it rounds, and work and x
+     * are left as they are.
+     */
+    void (*snake_conv1d)(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                         int64_t dilation, float * y);
+    void (*snake_conv_transpose)(const float * x, int64_t t, const Snake & s, float * work, const Packed & w,
+                                 const float * bias, int64_t stride, float * y);
 
     /**
      * y[n_q, heads * head_dim] = softmax(scale q k^T) v for each head, over q[n_q, heads * head_dim] and k and

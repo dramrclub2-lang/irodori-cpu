@@ -361,6 +361,17 @@ arithmetic gained this little, so the snake is mostly bound by memory, reading a
 what would speed it further is fusing it with the next product's rounding of its input. The codec's checks moved by
 0.3 dB at most (115.6 to 117.3 dB at f32), and the encoder's not at all.
 
+Every snake of the decoder now comes with the convolution after it (`snake_conv1d`, `snake_conv_transpose`): at bf16
+and int8 the product's input is rounded from the snake a row at a time, so the snake is never written out and read
+back; at f32 it is written first, as before. The audio is the same byte for byte at every precision. Alternately with
+b73f456, 3 rounds each:
+
+| Run | RTFx before | RTFx after | Codec before | Codec after |
+|---|---|---|---|---|
+| int8, under `CPUQuota=150%`, 2 threads | 4.060 | 4.167 | 24.72 s | 23.70 s |
+| int8, 4 threads | 5.859 | 6.079 | 16.40 s | 15.46 s |
+| f32, under `CPUQuota=150%`, 2 threads | 1.905 | 1.908 | 52.29 s | 52.29 s |
+
 ### The DiT's attention
 
 perf on the worker at int8 under `CPUQuota=150%` with 2 threads, after the codec's changes above (2026-12-13): the

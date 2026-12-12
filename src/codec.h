@@ -34,10 +34,6 @@ private:
         const float * bias;
         int64_t in, out, k;
     };
-    struct Snake {
-        const float * alpha;
-        const float * inv_alpha;
-    };
 
     void add_conv(const std::string & name);
     const Conv & conv(const std::string & name) const;
