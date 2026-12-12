@@ -32,6 +32,7 @@ add_library(irodori STATIC
     src/loudness.cpp
     src/encoder.cpp
     src/voice-file.cpp
+    src/parallel.cpp
     src/kernels/dispatch.cpp
     src/kernels/plain.cpp
 )
