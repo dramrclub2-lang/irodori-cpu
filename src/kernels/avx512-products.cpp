@@ -100,17 +100,38 @@ float quantize_32(const float * v, uint8_t * u) {
     return most / 127.0f;
 }
 
+/** Storage kept for the thread and grown as needed, left uninitialized. */
+template <typename T> class Scratch {
+public:
+    T * get(int64_t n) {
+        if (n > size_) {
+            data_.reset(new T[(size_t) n]);
+            size_ = n;
+        }
+        return data_.get();
+    }
+
+private:
+    std::unique_ptr<T[]> data_;
+    int64_t size_ = 0;
+};
+
+// The rounded inputs, one product's at a time on each thread. Allocated for each product, the codec's largest (46 MB
+// for 10 s of speech) were mapped and faulted in afresh every time, 1.7% of the codec's time at int8 under 1.5 CPUs
+// (2026-12-13).
+thread_local Scratch<uint16_t> t_bf16;
+thread_local Scratch<uint8_t> t_u8;
+thread_local Scratch<float> t_scales;
+
 /**
  * The input of a product in the weight's format: float32 as given, BF16 pairs, or int8 blocks offset to unsigned, by
  * the same rounding as numeric.h's, so that the plain kernels multiply the same values. With `pre`, of the snake of x,
  * taken a row at a time as it is rounded, which spares writing it out and reading it back.
  */
 struct Input {
-    // Left uninitialized, as every value is written: zero-filling them took 3% of the codec's time at int8 on 4 threads
-    // (2026-12-13).
-    std::unique_ptr<uint16_t[]> bf16;
-    std::unique_ptr<uint8_t[]> u8;
-    std::unique_ptr<float[]> scales;
+    uint16_t * bf16 = nullptr;
+    uint8_t * u8 = nullptr;
+    float * scales = nullptr;
     const void * x;
 
     Input(const Packed & w, const float * x_in, int64_t t, const Snake * pre = nullptr) : x(x_in) {
@@ -123,7 +144,7 @@ struct Input {
         };
         if (w.format == Format::BF16) {
             const int64_t row = even(in);
-            bf16.reset(new uint16_t[(size_t) (t * row)]);
+            bf16 = t_bf16.get(t * row);
             parallel_for((t + kChunk - 1) / kChunk, [&](int64_t c) {
                 const std::unique_ptr<float[]> snaked(pre ? new float[(size_t) in] : nullptr);
                 for (int64_t r = c * kChunk; r < std::min(t, (c + 1) * kChunk); r++) {
@@ -135,11 +156,11 @@ struct Input {
                     if (row > in) dst[in] = 0;
                 }
             });
-            x = bf16.get();
+            x = bf16;
         } else if (w.format == Format::Int8) {
             const int64_t nb = blocks(in), row = nb * kBlock;
-            u8.reset(new uint8_t[(size_t) (t * row)]);
-            scales.reset(new float[(size_t) (t * nb)]);
+            u8 = t_u8.get(t * row);
+            scales = t_scales.get(t * nb);
             parallel_for((t + kChunk - 1) / kChunk, [&](int64_t c) {
                 const std::unique_ptr<float[]> snaked(pre ? new float[(size_t) in] : nullptr);
                 for (int64_t r = c * kChunk; r < std::min(t, (c + 1) * kChunk); r++) {
@@ -157,7 +178,7 @@ struct Input {
                     }
                 }
             });
-            x = u8.get();
+            x = u8;
         }
     }
 };
@@ -427,7 +448,7 @@ namespace {
 void convolve(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y, const Snake * pre) {
     if (w.k > 8) throw std::logic_error("convolutions wider than 8 taps are not written");
     const Input in(w, x, t, pre);
-    Product p{y, w.out, t, &w, bias, in.scales.get(), {}, (int) w.k};
+    Product p{y, w.out, t, &w, bias, in.scales, {}, (int) w.k};
     const int64_t pad = (w.k - 1) * dilation / 2;
     for (int64_t tap = 0; tap < w.k; tap++) {
         const int64_t offset = tap * dilation - pad;
@@ -444,7 +465,7 @@ void convolve_transposed(const float * x, int64_t t, const Packed & w, const flo
     const int64_t half = stride / 2;
     std::vector<Product> ps;
     for (int64_t j = 0; j < stride; j++) {
-        Product p{y + j * w.out, stride * w.out, t, &w, bias, in.scales.get(), {}, 2};
+        Product p{y + j * w.out, stride * w.out, t, &w, bias, in.scales, {}, 2};
         p.terms[0] = {in.x, 0, 0, t, j + half};
         p.terms[1] = j < half ? Term{in.x, -1, 1, t, j + half + stride} : Term{in.x, 1, 0, t - 1, j - half};
         ps.push_back(p);

@@ -415,6 +415,14 @@ Tried in the same runs and not kept: adding conv2's output to the residual as th
 separate add and a buffer's write. It gained on 4 threads (codec 15.32 to 15.01 s) but lost under the quota (23.59 to
 24.26 s), where the parallel add had run beside the products' memory traffic; f32 did not move.
 
+Each product's rounded input was allocated for it, and the codec's largest (46 MB for 10 s of speech) came from the
+system afresh each time, to be faulted in page by page; it is now kept for the thread and grown as needed. Alternately
+with 6d66b52, 3 rounds each, int8: under `CPUQuota=150%` with 2 threads RTFx 4.234 to 4.288 (codec 23.55 to 23.14 s),
+on 4 threads 6.226 to 6.295; the peak memory rose from 2,151 to 2,158 MiB, and the process keeps that storage between
+sentences. Keeping the codec's three buffers too gained more in the same runs (RTFx 4.424 and 6.446, codec 22.03 s
+under the quota) for a peak of 2,183 MiB, but the process would then keep three buffers of its longest sentence
+between sentences, 0.6 GB for 10 s of speech.
+
 ### Voices from a caption
 
 v5-Small with a voice caption at int8, five seeds each, the sentence of `skills/irodori-cpu/scripts/candidates.py`
