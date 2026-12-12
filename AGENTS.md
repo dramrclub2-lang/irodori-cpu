@@ -361,6 +361,21 @@ arithmetic gained this little, so the snake is mostly bound by memory, reading a
 what would speed it further is fusing it with the next product's rounding of its input. The codec's checks moved by
 0.3 dB at most (115.6 to 117.3 dB at f32), and the encoder's not at all.
 
+### The DiT's attention
+
+perf on the worker at int8 under `CPUQuota=150%` with 2 threads, after the codec's changes above (2026-12-13): the
+int8 products 58% of the time, the attention 11% (a third of the sampling, as it runs in float32 at every precision),
+the snakes 11% and the rounding of the products' inputs 5%. Its sum of the values weighted by the scores took one query
+at a time, each of its four vectors (64 values a head) waiting on its own latency; it now takes four queries at once,
+each value vector loaded once for them, in the same order of sums, so the audio is the same byte for byte at every
+precision. Alternately with 94bf8af, 3 rounds each, the 20 sentences, v5-Small-MF at 4 steps:
+
+| Run | RTFx before | RTFx after | Sampling before | Sampling after |
+|---|---|---|---|---|
+| int8, under `CPUQuota=150%`, 2 threads | 3.861 | 4.056 | 13.43 s | 11.61 s |
+| f32, same | 1.862 | 1.908 | 27.85 s | 26.02 s |
+| int8, 4 threads | 5.783 | 5.866 | 8.91 s | 8.55 s |
+
 ### Voices from a caption
 
 v5-Small with a voice caption at int8, five seeds each, the sentence of `skills/irodori-cpu/scripts/candidates.py`

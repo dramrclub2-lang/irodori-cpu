@@ -101,6 +101,30 @@ void sigmoid_gate(float * y, const float * g, int64_t n) {
     });
 }
 
+/**
+ * y_r = inv_r sum_j s_r[j] v_j, v_j being V vectors, for nr <= R rows of scores at once, so that each v_j loaded serves
+ * them all and R V sums run side by side; one row at a time waited on each sum's latency.
+ */
+template <int V, int R>
+void weigh_values(const float * const * s, int64_t nr, const float * v, int64_t n_kv, const float * inv, float * const * y) {
+    __m512 out[R][V];
+    UNROLL for (int r = 0; r < R; r++) {
+        UNROLL for (int e = 0; e < V; e++) out[r][e] = _mm512_setzero_ps();
+    }
+    for (int64_t j = 0; j < n_kv; j++) {
+        __m512 vj[V];
+        UNROLL for (int e = 0; e < V; e++) vj[e] = _mm512_loadu_ps(v + (j * V + e) * 16);
+        UNROLL for (int r = 0; r < R; r++) {
+            const __m512 p = _mm512_set1_ps(s[r][j]);
+            UNROLL for (int e = 0; e < V; e++) out[r][e] = _mm512_fmadd_ps(p, vj[e], out[r][e]);
+        }
+    }
+    for (int64_t r = 0; r < nr; r++) {
+        const __m512 scale = _mm512_set1_ps(inv[r]);
+        for (int e = 0; e < V; e++) _mm512_storeu_ps(y[r] + 16 * e, _mm512_mul_ps(out[r][e], scale));
+    }
+}
+
 // Per head: its keys transposed to [head_dim][keys], so that 16 keys' scores fill a vector, and its values gathered
 // to [keys][head_dim]; then 8 queries at a time.
 void attention(const float * q, int64_t n_q, const float * k, const float * v, int64_t n_kv, int64_t heads,
@@ -128,6 +152,7 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
                 }
                 UNROLL for (int rr = 0; rr < kQ; rr++) _mm512_storeu_ps(&s[(size_t) (rr * padded + j)], _mm512_mul_ps(acc[rr], _mm512_set1_ps(scale)));
             }
+            float inv[kQ];
             for (int64_t rr = 0; rr < nr; rr++) {
                 float * sr = &s[(size_t) (rr * padded)];
                 __m512 most = _mm512_set1_ps(-INFINITY);
@@ -140,16 +165,28 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
                     _mm512_storeu_ps(sr + j, e);
                     sum = _mm512_add_ps(sum, e);
                 }
-                const __m512 inv = _mm512_set1_ps(1.0f / _mm512_reduce_add_ps(sum));
-                __m512 out[8];
-                for (int64_t e = 0; e < vectors; e++) out[e] = _mm512_setzero_ps();
-                for (int64_t j = 0; j < n_kv; j++) {
-                    const __m512 p = _mm512_set1_ps(sr[j]);
-                    const float * vj = &vh[(size_t) (j * head_dim)];
-                    for (int64_t e = 0; e < vectors; e++) out[e] = _mm512_fmadd_ps(p, _mm512_loadu_ps(vj + 16 * e), out[e]);
+                inv[rr] = 1.0f / _mm512_reduce_add_ps(sum);
+            }
+            const int rows = vectors <= 4 ? 4 : 2;
+            for (int64_t g = 0; g < nr; g += rows) {
+                const int64_t ng = std::min<int64_t>(rows, nr - g);
+                const float * sr[4];
+                float * yr[4];
+                for (int64_t rr = 0; rr < rows; rr++) {
+                    const int64_t r = g + std::min(rr, ng - 1);
+                    sr[rr] = &s[(size_t) (r * padded)];
+                    yr[rr] = y + (r0 + r) * width + h * head_dim;
                 }
-                float * yr = y + (r0 + rr) * width + h * head_dim;
-                for (int64_t e = 0; e < vectors; e++) _mm512_storeu_ps(yr + 16 * e, _mm512_mul_ps(out[e], inv));
+                switch (vectors) {
+                    case 1: weigh_values<1, 4>(sr, ng, vh.data(), n_kv, inv + g, yr); break;
+                    case 2: weigh_values<2, 4>(sr, ng, vh.data(), n_kv, inv + g, yr); break;
+                    case 3: weigh_values<3, 4>(sr, ng, vh.data(), n_kv, inv + g, yr); break;
+                    case 4: weigh_values<4, 4>(sr, ng, vh.data(), n_kv, inv + g, yr); break;
+                    case 5: weigh_values<5, 2>(sr, ng, vh.data(), n_kv, inv + g, yr); break;
+                    case 6: weigh_values<6, 2>(sr, ng, vh.data(), n_kv, inv + g, yr); break;
+                    case 7: weigh_values<7, 2>(sr, ng, vh.data(), n_kv, inv + g, yr); break;
+                    default: weigh_values<8, 2>(sr, ng, vh.data(), n_kv, inv + g, yr); break;
+                }
             }
         }
     });
