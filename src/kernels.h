@@ -42,7 +42,7 @@ struct Packed {
     const void * values = nullptr;  // into `store`, or into the file when the set reads it as it is
     std::vector<uint8_t> store;
     std::vector<float> scales;    // int8: a scale per output channel, block of inputs and tap
-    std::vector<int32_t> sums;    // int8, AVX-512's layout: 128 times the sum of each such block's values
+    std::vector<int32_t> sums;    // int8, AVX-512's layout: -128 times the sum of each such block's values
 };
 
 /** The snake activation, x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel. */

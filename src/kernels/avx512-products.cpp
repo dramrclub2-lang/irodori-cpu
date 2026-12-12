@@ -238,7 +238,7 @@ template <Format F> void tile(const Product & p, int64_t r0, int64_t nr, int64_t
     }
 }
 
-// Each block's integer sums, less 128 times the weights' sum, times the weights' and the input's scales, added to the
+// Each block's integer sums, from -128 times the weights' sum, times the weights' and the input's scales, added to the
 // float32 sums block after block, as the plain kernels add them.
 void tile_int8(const Product & p, int64_t r0, int64_t nr, int64_t t, const void * zeros, const float * zero_scales) {
     const Packed & w = *p.w;
@@ -264,10 +264,12 @@ void tile_int8(const Product & p, int64_t r0, int64_t nr, int64_t t, const void 
         const float * ws = w.scales.data() + at * kCols;
         const int32_t * sums = w.sums.data() + at * kCols;
         for (int64_t b = 0; b < nb; b++) {
+            // Each row's integer sums start from the block's correction, which spares a subtraction per row.
+            const __m512i s0 = _mm512_loadu_si512(sums + b * kCols), s1 = _mm512_loadu_si512(sums + b * kCols + 16);
             __m512i i0[kRows8], i1[kRows8];
             UNROLL for (int rr = 0; rr < kRows8; rr++) {
-                i0[rr] = _mm512_setzero_si512();
-                i1[rr] = _mm512_setzero_si512();
+                i0[rr] = s0;
+                i1[rr] = s1;
             }
             UNROLL for (int64_t g = 0; g < kBlock / 4; g++) {
                 const int8_t * wg = wp + (b * kBlock / 4 + g) * kCols * 4;
@@ -280,12 +282,11 @@ void tile_int8(const Product & p, int64_t r0, int64_t nr, int64_t t, const void 
                     i1[rr] = _mm512_dpbusd_epi32(i1[rr], x4, w1);
                 }
             }
-            const __m512i s0 = _mm512_loadu_si512(sums + b * kCols), s1 = _mm512_loadu_si512(sums + b * kCols + 16);
             const __m512 c0 = _mm512_loadu_ps(ws + b * kCols), c1 = _mm512_loadu_ps(ws + b * kCols + 16);
             UNROLL for (int rr = 0; rr < kRows8; rr++) {
                 const __m512 scale = _mm512_set1_ps(xs[rr][b]);
-                acc0[rr] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_sub_epi32(i0[rr], s0)), _mm512_mul_ps(c0, scale), acc0[rr]);
-                acc1[rr] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(_mm512_sub_epi32(i1[rr], s1)), _mm512_mul_ps(c1, scale), acc1[rr]);
+                acc0[rr] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(i0[rr]), _mm512_mul_ps(c0, scale), acc0[rr]);
+                acc1[rr] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(i1[rr]), _mm512_mul_ps(c1, scale), acc1[rr]);
             }
         }
     }
@@ -345,7 +346,7 @@ void run(const std::vector<Product> & ps) {
  * The layouts, so that a tile reads its weights in order, the channels past `out` zero:
  *   F32 and F16: [tap][tile][in][32];
  *   BF16: [tap][tile][in / 2][32][2], an input pair per 32-bit lane as vdpbf16ps takes it, `in` made even;
- *   int8: [tap][tile][block][8][32][4], four inputs per lane as vpdpbusd takes them, with a scale and 128 times the
+ *   int8: [tap][tile][block][8][32][4], four inputs per lane as vpdpbusd takes them, with a scale and -128 times the
  *   sum of the block's values for each [tap][tile][block][32].
  */
 void pack(const Source & w, Format format, Packed & p) {
@@ -413,7 +414,7 @@ void pack(const Source & w, Format format, Packed & p) {
                     for (int64_t i = 0; i < kBlock; i++) sum += q[i];
                     for (int64_t i = 0; i < kBlock; i += 4) std::memcpy(panel + (i / 4 * kCols + o % kCols) * 4, q + i, 4);
                     p.scales[block * kCols + (size_t) (o % kCols)] = scale;
-                    p.sums[block * kCols + (size_t) (o % kCols)] = 128 * sum;
+                    p.sums[block * kCols + (size_t) (o % kCols)] = -128 * sum;
                 }
             }
         }

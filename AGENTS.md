@@ -404,6 +404,17 @@ the 20 sentences, v5-Small-MF at 4 steps:
 
 The codec's time did not move; its calls are few and long.
 
+### The int8 products
+
+Each block's integer sums now start from the block's correction (-128 times the weights' sum, which vpdpbusd's
+unsigned inputs call for) instead of zero, which spares a subtraction per row and block; the sums are exact, so the
+audio is the same byte for byte. Alternately with e0e58c4, 3 rounds each, int8: under `CPUQuota=150%` with 2 threads
+RTFx 4.189 to 4.240 (sampling 11.46 to 11.16 s, codec 23.72 to 23.59 s), on 4 threads 6.175 to 6.220.
+
+Tried in the same runs and not kept: adding conv2's output to the residual as the product stores it, which spares the
+separate add and a buffer's write. It gained on 4 threads (codec 15.32 to 15.01 s) but lost under the quota (23.59 to
+24.26 s), where the parallel add had run beside the products' memory traffic; f32 did not move.
+
 ### Voices from a caption
 
 v5-Small with a voice caption at int8, five seeds each, the sentence of `skills/irodori-cpu/scripts/candidates.py`
