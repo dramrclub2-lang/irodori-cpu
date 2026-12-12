@@ -26,9 +26,10 @@ __mmask16 lanes(int64_t n) { return n >= 16 ? (__mmask16) 0xffff : n <= 0 ? (__m
 
 constexpr int64_t kChunk = 96;
 
-// sin to within a few ulp for |x| below about 1e4: x - q pi/2 in three parts, then sin or cos of the rest by the
-// minimax polynomials of Cephes's sinf and cosf, on [-pi/4, pi/4].
-__m512 sin_ps(__m512 x) {
+// sin^2 x for |x| below about 1e4: x - q pi/2 = r in three parts, then sin r by the minimax polynomial of Cephes's sinf
+// on [-pi/4, pi/4], squared, and for odd q cos^2 r = 1 - sin^2 r, which is at least 1/2 there: one polynomial, where
+// sin x needs sin r's and cos r's.
+__m512 sin2_ps(__m512 x) {
     const __m512 qf = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(0.63661977236758134f)),
                                            _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
     const __m512i q = _mm512_cvtps_epi32(qf);
@@ -39,11 +40,8 @@ __m512 sin_ps(__m512 x) {
     __m512 s = _mm512_fmadd_ps(r2, _mm512_set1_ps(-1.9515295891e-4f), _mm512_set1_ps(8.3321608736e-3f));
     s = _mm512_fmadd_ps(s, r2, _mm512_set1_ps(-1.6666654611e-1f));
     s = _mm512_fmadd_ps(_mm512_mul_ps(s, r2), r, r);
-    __m512 c = _mm512_fmadd_ps(r2, _mm512_set1_ps(2.443315711809948e-5f), _mm512_set1_ps(-1.388731625493765e-3f));
-    c = _mm512_fmadd_ps(c, r2, _mm512_set1_ps(4.166664568298827e-2f));
-    c = _mm512_fmadd_ps(c, _mm512_mul_ps(r2, r2), _mm512_fnmadd_ps(_mm512_set1_ps(0.5f), r2, _mm512_set1_ps(1.0f)));
-    __m512 v = _mm512_mask_blend_ps(_mm512_test_epi32_mask(q, _mm512_set1_epi32(1)), s, c);
-    return _mm512_mask_sub_ps(v, _mm512_test_epi32_mask(q, _mm512_set1_epi32(2)), _mm512_setzero_ps(), v);
+    const __m512 s2 = _mm512_mul_ps(s, s);
+    return _mm512_mask_sub_ps(s2, _mm512_test_epi32_mask(q, _mm512_set1_epi32(1)), _mm512_set1_ps(1.0f), s2);
 }
 
 void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha) {
@@ -54,8 +52,8 @@ void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha
             for (int64_t i = 0; i < c; i += 16) {
                 const __mmask16 m = lanes(c - i);
                 const __m512 v = _mm512_maskz_loadu_ps(m, xn + i);
-                const __m512 s = sin_ps(_mm512_mul_ps(v, _mm512_maskz_loadu_ps(m, alpha + i)));
-                _mm512_mask_storeu_ps(yn + i, m, _mm512_fmadd_ps(_mm512_mul_ps(s, s), _mm512_maskz_loadu_ps(m, inv_alpha + i), v));
+                const __m512 s2 = sin2_ps(_mm512_mul_ps(v, _mm512_maskz_loadu_ps(m, alpha + i)));
+                _mm512_mask_storeu_ps(yn + i, m, _mm512_fmadd_ps(s2, _mm512_maskz_loadu_ps(m, inv_alpha + i), v));
             }
         }
     });

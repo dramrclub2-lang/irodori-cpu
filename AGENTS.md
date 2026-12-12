@@ -354,6 +354,13 @@ The rounds of each build were within 3% of each other. The products' inputs alon
 on 4 threads and nothing beyond the spread in the other runs. The checks gave the same values to every digit printed,
 and `say` the same audio byte for byte at every precision. The sampling's time did not move.
 
+The snake then took sin^2 by one polynomial, where it had squared a sine of two (`sin2_ps`). Alternately with 4904b02,
+3 rounds each: at int8 under `CPUQuota=150%` with 2 threads the codec took 24.76 s where it took 25.40 (RTFx 3.809 to
+3.869), and 16.39 s where it took 16.60 on 4 threads; the rounds of each build were within 0.5%. Halving the
+arithmetic gained this little, so the snake is mostly bound by memory, reading and writing each layer's activations;
+what would speed it further is fusing it with the next product's rounding of its input. The codec's checks moved by
+0.3 dB at most (115.6 to 117.3 dB at f32), and the encoder's not at all.
+
 ### Voices from a caption
 
 v5-Small with a voice caption at int8, five seeds each, the sentence of `skills/irodori-cpu/scripts/candidates.py`
