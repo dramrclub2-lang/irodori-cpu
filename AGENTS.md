@@ -125,6 +125,22 @@ Build with `cmake -B build && cmake --build build -j`.
   wall time less the stages) 6.2, 2.4 and 2.1 s; the first, from disk, also spent 1.27 s in the text stage where the
   others spent 0.06. A worker was then ready in 2.87 and 1.61 s. Against 0.1.0's warm 5.2 s, the warm load is 3.2
   times faster, as packing is on the development machine; from disk it is still about 6 s. RTFx 1.25 to 1.31 warm.
+- A long text, measured by an agent on Muse with 0.1.1 and the bench of 9f0f631 (2026-12-12, AMD EPYC 9D25, booted
+  23:56:13 just before, steal under 1%): `bench/worker-bench.py` under `bench/timed.py` on the 20 sentences of
+  `speechcpp-baseline.sh` (152.0 s of speech), v5-Small-MF's Q8_0 file, in a voice file made from irodori-cpu's own
+  `say --voice none --seed 3`, one run after another in the order below. The stages are seconds summed over the
+  sentences.
+
+  | Run | RTFx | Load | Peak memory | Text | Sampling | Codec |
+  |---|---|---|---|---|---|---|
+  | int8, 2 threads | 1.112 | 6.3 s | 2.37 GiB | 4.48 s | 34.06 s | 96.88 s (71%) |
+  | f32, 2 threads | 0.664 | 5.3 s | 2.73 GiB | 3.50 s | 67.26 s | 156.40 s (68%) |
+  | int8, 1 thread | 0.918 | 7.7 s | 2.37 GiB | 2.90 s | 44.34 s | 117.55 s (71%) |
+  | int8, 2 threads again | 1.183 | 5.9 s | 2.37 GiB | 2.77 s | 32.88 s | 91.80 s (72%) |
+
+  Two threads run 1.2 to 1.3 times as fast as one. Against the development machine under `CPUQuota=150%` with 2
+  threads (3.25 at int8, 1.68 at f32, above), Muse runs at 0.35 of its speed at int8 and 0.40 at f32: the codec, whose
+  snakes take the same time at every precision, is 71% of the time at int8, so int8 gains less here.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
@@ -326,8 +342,9 @@ within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
 - int8's products run at 29 to 46% of vpdpbusd's peak, bf16's at 43 to 66% of vdpbf16ps's (above).
 - On mf-long the predicted length is 611 frames where the official code gives 610.
-- Muse's RTFx is measured only on short sentences at int8 (above); a long text at each precision is not. From the
-  1.5-CPU runs and Muse's slower threads, v5-Small-MF is expected near 0.74 at f32 and 1.4 at int8.
+- On Muse the codec takes 71% of a long text's time at int8 (above), where the 1.5-CPU runs on the development machine
+  had led us to expect RTFx near 1.4 and Muse gave 1.11 to 1.18. The codec's snakes and its int8 products (29% of
+  vpdpbusd's peak) are what to speed up next for Muse.
 - On Muse a load from disk still takes about 6 s, and the first request after it spends about 1.2 s more in the text
   stage. That stage probably reads the text encoders' embedding rows from the file, which `release()` let the system
   drop; not checked. Why one `say` of 0.1.0 took 14 s where a worker was ready in 5.2 s is not known.

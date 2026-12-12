@@ -87,7 +87,7 @@ You can also ask:
 
 A person's voice cannot be imitated without their consent.
 
-Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 1.3 seconds of speech a second on short sentences (v5-Small-MF, int8, 2 threads). Some VMs have another CPU and run about half as fast.
+Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 1.1 seconds of speech a second on 20 sentences, about 150 s of speech (v5-Small-MF, int8, 2 threads). Some VMs have another CPU and run about half as fast.
 
 ## Models
 
