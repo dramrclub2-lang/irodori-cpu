@@ -1,2 +1,4 @@
 # The keys irodori-cpu's releases are signed with, in OpenSSH's public key format, one per line, each named by its
 # comment. update trusts a release that one of them signed; install.sh carries the same lines.
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJshUQ+UoI/tJT8wYznnPOiujowTSa3/4a1W+jafzChcA1i/Ajzd9nhfwwkBbKU9uhumeG63irNZv8Ppn4XJJYs= primary
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBIOLA8dMs9833N9xwf5FEcizq3B5qDabim/hhlKAB1dvHxDZ64bJC9obnuBhwz5/wpelsYshUu6BessLEl4E2LY= backup
