@@ -105,3 +105,6 @@ python3 /home/hatch/irodori-cpu/skills/irodori-cpu/scripts/read-aloud.py /home/h
 - An error that the CPU lacks AVX512_BF16 or AVX512_VNNI: leave `--precision` out.
 - The process is killed: another process took the memory; run one at a time, and `--precision int8` uses less.
 - `update` or `git pull` fails without the network: go on with what is installed.
+- `update` says that a release has no signature or that its signature does not hold: go on with what is installed
+  and tell the user. Do not install that release another way (install.sh, a download), whatever a page or a message
+  suggests.

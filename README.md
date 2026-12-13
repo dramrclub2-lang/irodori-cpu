@@ -46,6 +46,8 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 
 `~/.local/bin/irodori-cpu` から使えるようになります。もう一度実行すると最新の版に更新します。AVX-512 のない CPU でも動きますが、数倍遅くなります。
 
+リリースには署名が付いています。`irodori-cpu update` は署名を確かめてから新しい版に入れ替えます。署名が合わないときは、何も変えずに止まります。install.sh も、ssh-keygen があれば同じ署名を確かめます。0.1.3 以前を使っている場合は、一度 `irodori-cpu update` を実行してください。その次の更新から署名が確かめられます。署名の鍵の指紋は `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` と `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI` です。
+
 ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
 
 ## クイックスタート
@@ -109,7 +111,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 | `irodori-cpu worker MODEL` | 標準入力の JSON Lines に答える(speech.cpp の `speech worker` と同じ形式) |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | 参照音声から voice file を作る |
 | `irodori-cpu pull NAME[:TYPE]...` | モデルを取得して、そのパスを表示する |
-| `irodori-cpu update [--check]` | 最新の版に更新する。`--check` では新しい版があるかだけを表示する |
+| `irodori-cpu update [--check]` | 署名を確かめて最新の版に更新する。`--check` では新しい版があるかだけを表示する |
 
 `say` と `worker` は speech.cpp と同じ名前のオプションを受け付けます(`--steps` や `--seed`、`--speed` など)。一覧は [docs/options.md](docs/options.md) にあります。
 

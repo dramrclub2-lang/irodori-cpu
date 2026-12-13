@@ -46,6 +46,8 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 
 It is then run as `~/.local/bin/irodori-cpu`. Running the line again updates it to the latest release. It runs on a CPU without AVX-512 too, several times slower.
 
+Releases are signed. `irodori-cpu update` checks the signature before it replaces the installed version, and stops without changing anything when it does not hold. install.sh checks the same signature when the system has ssh-keygen. If you run 0.1.3 or earlier, run `irodori-cpu update` once; the updates after it check the signature. The keys' fingerprints are `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` and `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI`.
+
 To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
 
 ## Quick start
@@ -109,7 +111,7 @@ Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with
 | `irodori-cpu worker MODEL` | answers JSON Lines on stdin (as speech.cpp's `speech worker` does) |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | makes a voice file from reference recordings |
 | `irodori-cpu pull NAME[:TYPE]...` | fetches models and prints their paths |
-| `irodori-cpu update [--check]` | updates to the latest release; `--check` only says whether one is out |
+| `irodori-cpu update [--check]` | updates to the latest release once its signature holds; `--check` only says whether one is out |
 
 `say` and `worker` take speech.cpp's options by its names (`--steps`, `--seed`, `--speed` and others). [docs/options.md](docs/options.md) lists them (in Japanese).
 
