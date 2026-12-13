@@ -57,9 +57,9 @@ std::string file_sha256(const fs::path & path) {
     return h.hex();
 }
 
-void fetch(const ReleaseSource & source, const std::string & url, const fs::path & to) {
+void fetch(const ReleaseSource & source, const std::string & url, const fs::path & to, const std::string & failure = "") {
     const Finished f = run({"curl", "-fsSL", "--proto", source.protocols, "--proto-redir", source.protocols, "-o", to.string(), url}, false);
-    if (f.code != 0) refuse("cannot download " + url);
+    if (f.code != 0) refuse(failure.empty() ? "cannot download " + url : failure);
 }
 
 // The SHA-256 SHA256SUMS gives `name`, in sha256sum's format; the name carries the version, so the list of another
@@ -110,7 +110,9 @@ std::string install_release(const ReleaseSource & source, const std::string & ve
     const std::string url = source.base + "/v" + version + "/";
 
     fetch(source, url + "SHA256SUMS", work.path() / "SHA256SUMS");
-    fetch(source, url + "SHA256SUMS.sig", work.path() / "SHA256SUMS.sig");
+    fetch(source, url + "SHA256SUMS.sig", work.path() / "SHA256SUMS.sig",
+          "release " + version + " has no signature (" + url + "SHA256SUMS.sig cannot be downloaded); do not install it another "
+          "way, and see https://github.com/nyosegawa/irodori-cpu");
     const std::string sums = read_file(work.path() / "SHA256SUMS");
     std::string signer;
     try {

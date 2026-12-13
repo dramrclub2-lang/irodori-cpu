@@ -42,6 +42,8 @@ main() {
         command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed"
     done
     cd "$(git rev-parse --show-toplevel)"
+    # Only the question below reads the terminal; gh and git would otherwise take what is typed ahead of it.
+    exec </dev/null
 
     git fetch --quiet origin main "refs/tags/$tag:refs/tags/$tag" || fail "there is no tag $tag on origin"
     commit=$(git rev-parse "$tag^{commit}")
@@ -67,7 +69,7 @@ main() {
         fail "the archive's attestation does not say that build.yml built it from $tag: it may have been replaced in the draft"
 
     printf '\nirodori-cpu %s, commit %s, built by build.yml from the tag.\nSince %s:\n' "$tag" "$commit" "${previous:-the start}"
-    if [ -n "$previous" ]; then git log --oneline "$previous..$tag"; else git log --oneline "$tag"; fi
+    if [ -n "$previous" ]; then git --no-pager log --oneline "$previous..$tag"; else git --no-pager log --oneline -20 "$tag"; fi
     printf '\nSHA256SUMS:\n'
     cat "$work/assets/SHA256SUMS"
     printf '\nSign and publish %s? [y/N] ' "$tag"
