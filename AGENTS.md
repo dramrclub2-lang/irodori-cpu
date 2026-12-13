@@ -419,9 +419,11 @@ Each product's rounded input was allocated for it, and the codec's largest (46 M
 system afresh each time, to be faulted in page by page; it is now kept for the thread and grown as needed. Alternately
 with 6d66b52, 3 rounds each, int8: under `CPUQuota=150%` with 2 threads RTFx 4.234 to 4.288 (codec 23.55 to 23.14 s),
 on 4 threads 6.226 to 6.295; the peak memory rose from 2,151 to 2,158 MiB, and the process keeps that storage between
-sentences. Keeping the codec's three buffers too gained more in the same runs (RTFx 4.424 and 6.446, codec 22.03 s
-under the quota) for a peak of 2,183 MiB, but the process would then keep three buffers of its longest sentence
-between sentences, 0.6 GB for 10 s of speech.
+sentences. The codec's three buffers are kept too, grown to the longest sentence so far: in the same runs, which
+alternated the three builds, RTFx 4.288 to 4.424 under the quota (codec 23.14 to 22.03 s) and 6.295 to 6.446 on 4
+threads, for a peak of 2,183 MiB. An idle worker then holds about 55 MB a second of its longest sentence, 0.55 GB for
+10 s and 1.3 GB for 24 s, against the 5.5 GiB all of Muse's processes can use; the user chose the speed
+(2026-12-13).
 
 ### Voices from a caption
 

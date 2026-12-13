@@ -89,14 +89,16 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         most = std::max(most, t * (int64_t) s * conv("codec.dec.blk." + std::to_string(b) + ".up").out);
     }
     // Three buffers of the largest layer's output, reused by every layer and left uninitialized, since each kernel
-    // writes all of its output: a zero-filled vector for each layer took 23% of the codec's time at int8 under 1.5 CPUs
-    // (2026-12-13).
-    std::unique_ptr<float[]> buffers[3] = {std::unique_ptr<float[]>(new float[(size_t) most]),
-                                           std::unique_ptr<float[]>(new float[(size_t) most]),
-                                           std::unique_ptr<float[]>(new float[(size_t) most])};
-    float * x = buffers[0].get();
-    float * a = buffers[1].get();
-    float * h = buffers[2].get();
+    // writes all of its output: a zero-filled vector for each layer took 23% of the codec's time at int8 under 1.5 CPUs.
+    // They are kept between sentences and grown as needed: allocated for each, they were faulted in afresh, 5% of the
+    // codec's time there (2026-12-13).
+    if (most > kept_) {
+        for (auto & b : buffers_) b.reset(new float[(size_t) most]);
+        kept_ = most;
+    }
+    float * x = buffers_[0].get();
+    float * a = buffers_[1].get();
+    float * h = buffers_[2].get();
     auto run = [&](const Conv & c, const float * in, float * y) {
         count_macs((double) t * c.in * c.out * c.k);
         k_.conv1d(in, t, c.w, c.bias, 1, y);
