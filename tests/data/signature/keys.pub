@@ -1,0 +1,3 @@
+# Throwaway keys of make-signature-data.py; their private halves were deleted.
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEwJKcmXy+kgdJOLgBKEzhhsXqUgkR1vljfxXf/sXJOBX8CCDyHvUa5P0N+Co/060itafRA0AlNg7f70NlaEf7M= test-a
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCGDVez9LXu5ArrJSZZwuLJeSf0m+TKDCzLnFBfGc5D0D8Wg8sEqzlj2hSxKQV3Cl3wEJi2Tjs/Z3pBxkwNuOjs= test-b

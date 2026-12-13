@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -9,7 +10,8 @@ class Sha256 {
 public:
     Sha256();
     void update(const void * data, size_t size);
-    // The object takes no more bytes after it.
+    // The object takes no more bytes after either.
+    std::array<uint8_t, 32> digest();
     std::string hex();
 
 private:

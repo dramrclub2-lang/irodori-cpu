@@ -70,7 +70,7 @@ void Sha256::update(const void * data, size_t size) {
     buffered_ = size;
 }
 
-std::string Sha256::hex() {
+std::array<uint8_t, 32> Sha256::digest() {
     const uint64_t bits = length_ * 8;
     const uint8_t one = 0x80, zero = 0;
     update(&one, 1);
@@ -78,10 +78,19 @@ std::string Sha256::hex() {
     uint8_t tail[8];
     for (int i = 0; i < 8; i++) tail[i] = (uint8_t) (bits >> (56 - 8 * i));
     update(tail, 8);
+    std::array<uint8_t, 32> out{};
+    for (int i = 0; i < 8; i++) {
+        for (int j = 0; j < 4; j++) out[4 * i + j] = (uint8_t) (state_[i] >> (24 - 8 * j));
+    }
+    return out;
+}
+
+std::string Sha256::hex() {
     static const char digits[] = "0123456789abcdef";
     std::string out;
-    for (uint32_t v : state_) {
-        for (int shift = 28; shift >= 0; shift -= 4) out += digits[(v >> shift) & 0xF];
+    for (uint8_t b : digest()) {
+        out += digits[b >> 4];
+        out += digits[b & 0xF];
     }
     return out;
 }
