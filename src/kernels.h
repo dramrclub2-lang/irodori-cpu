@@ -12,8 +12,9 @@ namespace irodori {
  * What the matrix products of the DiT and the codec multiply, chosen once for a run (--precision); the text, caption
  * and speaker encoders and the duration predictor, a few percent of the time, always run f32. f32: the file's weights
  * as they are (F16 kept half, F32 the codec's), every product summed in float32. bf16: weights and each product's input
- * rounded to BF16, their products summed in float32. int8: weights and each product's input in blocks of 32 values of
- * int8 with a float32 scale each, as Q8_0, summed as integers within a block. The attention, norms and activations stay
+ * rounded to BF16, their products summed in float32. int8: weights and each product's input as int8 with a float32
+ * scale for each row (an output channel of a tap, a frame of the input), each row's products summed as integers and
+ * converted once; a Q8_0 file's blocks are read as values and rounded so. The attention, norms and activations stay
  * float32.
  */
 enum class Precision { F32, BF16, Int8 };
@@ -41,8 +42,8 @@ struct Packed {
     int64_t in = 0, out = 0, k = 0;
     const void * values = nullptr;  // into `store`, or into the file when the set reads it as it is
     std::vector<uint8_t> store;
-    std::vector<float> scales;    // int8: a scale per output channel, block of inputs and tap
-    std::vector<int32_t> sums;    // int8, AVX-512's layout: -128 times the sum of each such block's values
+    std::vector<float> scales;    // int8: a scale per output channel and tap
+    std::vector<int32_t> sums;    // int8, AVX-512's layout: -128 times the sum of each such row's values
 };
 
 /** The snake activation, x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel. */

@@ -41,8 +41,8 @@ void source_row(const Source & w, int64_t tap, int64_t o, float * row) {
  * The layouts, so that a tile reads its weights in order, the channels past `out` zero:
  *   F32 and F16: [tap][tile][in][32];
  *   BF16: [tap][tile][in / 2][32][2], an input pair per 32-bit lane as vdpbf16ps takes it, `in` made even;
- *   int8: [tap][tile][block][8][32][4], four inputs per lane as vpdpbusd takes them, with a scale and -128 times the
- *   sum of the block's values for each [tap][tile][block][32].
+ *   int8: [tap][tile][block][8][32][4], four inputs per lane as vpdpbusd takes them, `in` padded with zeros to whole
+ *   blocks, with a scale and -128 times the sum of the values for each [tap][tile][32].
  */
 void pack(const Source & w, Format format, Packed & p) {
     p.format = format;
@@ -57,7 +57,7 @@ void pack(const Source & w, Format format, Packed & p) {
         case Format::BF16: p.store.assign((size_t) (w.k * ot * in2 * kCols) * 2, 0); break;
         case Format::Int8:
             p.store.assign((size_t) (w.k * ot * nb * kBlock * kCols), 0);
-            p.scales.assign((size_t) (w.k * ot * nb * kCols), 0.0f);
+            p.scales.assign((size_t) (w.k * ot * kCols), 0.0f);
             p.sums.assign(p.scales.size(), 0);
             break;
     }
@@ -68,7 +68,7 @@ void pack(const Source & w, Format format, Packed & p) {
     parallel_for(w.k * ot, [&](int64_t job) {
         const int64_t tap = job / ot, tile = job % ot;
         std::vector<float> row((size_t) in);
-        int8_t q[kBlock];
+        std::vector<int8_t> q((size_t) (nb * kBlock));
         for (int64_t o = tile * kCols; o < std::min(w.out, (tile + 1) * kCols); o++) {
             if (format == Format::F16 && w.type != DType::F16) {
                 // vcvtps2ph rounds to nearest even and overflows to infinity, as f16_bits does.
@@ -93,24 +93,16 @@ void pack(const Source & w, Format format, Packed & p) {
                 uint16_t * panel = reinterpret_cast<uint16_t *>(p.store.data()) + (tap * ot + tile) * in2 * kCols;
                 for (int64_t i = 0; i < in; i++) panel[(i / 2 * kCols + o % kCols) * 2 + i % 2] = bf16_bits(row[(size_t) i]);
             } else {
-                if (w.type != DType::Q8_0) source_row(w, tap, o, row.data());
+                source_row(w, tap, o, row.data());
+                const float scale = quantize(row.data(), in, q.data());
+                int32_t sum = 0;
+                for (int64_t i = 0; i < in; i++) sum += q[(size_t) i];
                 for (int64_t j = 0; j < nb; j++) {
-                    float scale;
-                    if (w.type == DType::Q8_0) {
-                        const Q8Block & b = static_cast<const Q8Block *>(w.data)[(tap * w.out + o) * nb + j];
-                        std::copy(b.q, b.q + kBlock, q);
-                        scale = f16_to_f32(b.d);
-                    } else {
-                        scale = quantize_block(row.data() + j * kBlock, std::min(kBlock, in - j * kBlock), q);
-                    }
-                    const size_t block = (size_t) ((tap * ot + tile) * nb + j);
-                    int8_t * panel = reinterpret_cast<int8_t *>(p.store.data()) + block * kBlock * kCols;
-                    int32_t sum = 0;
-                    for (int64_t i = 0; i < kBlock; i++) sum += q[i];
-                    for (int64_t i = 0; i < kBlock; i += 4) std::memcpy(panel + (i / 4 * kCols + o % kCols) * 4, q + i, 4);
-                    p.scales[block * kCols + (size_t) (o % kCols)] = scale;
-                    p.sums[block * kCols + (size_t) (o % kCols)] = -128 * sum;
+                    int8_t * panel = reinterpret_cast<int8_t *>(p.store.data()) + ((tap * ot + tile) * nb + j) * kBlock * kCols;
+                    for (int64_t i = 0; i < kBlock; i += 4) std::memcpy(panel + (i / 4 * kCols + o % kCols) * 4, &q[(size_t) (j * kBlock + i)], 4);
                 }
+                p.scales[(size_t) ((tap * ot + tile) * kCols + o % kCols)] = scale;
+                p.sums[(size_t) ((tap * ot + tile) * kCols + o % kCols)] = -128 * sum;
             }
         }
     });

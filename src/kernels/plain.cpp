@@ -39,7 +39,7 @@ void source_row(const Source & w, int64_t tap, int64_t o, float * row) {
 int64_t blocks(int64_t in) { return (in + kBlock - 1) / kBlock; }
 
 // The file's layout, [tap][out][in], read in place for F32 and F16 weights; F16 from Q8_0, BF16 and int8 copied so,
-// int8's rows padded to whole blocks.
+// int8's rows padded with zeros to whole blocks, a scale each.
 void pack(const Source & w, Format format, Packed & p) {
     p.format = format;
     p.in = w.in;
@@ -60,56 +60,42 @@ void pack(const Source & w, Format format, Packed & p) {
             for (int64_t i = 0; i < w.in; i++) dst[r * w.in + i] = format == Format::F16 ? f16_bits(row[(size_t) i]) : bf16_bits(row[(size_t) i]);
         }
     } else {
-        const int64_t nb = blocks(w.in);
-        p.store.resize((size_t) (rows * nb * kBlock));
-        p.scales.resize((size_t) (rows * nb));
+        const int64_t padded = blocks(w.in) * kBlock;
+        p.store.assign((size_t) (rows * padded), 0);
+        p.scales.resize((size_t) rows);
         int8_t * dst = reinterpret_cast<int8_t *>(p.store.data());
         for (int64_t r = 0; r < rows; r++) {
-            if (w.type == DType::Q8_0) {
-                const Q8Block * b = static_cast<const Q8Block *>(w.data) + r * nb;
-                for (int64_t j = 0; j < nb; j++) {
-                    std::copy(b[j].q, b[j].q + kBlock, dst + (r * nb + j) * kBlock);
-                    p.scales[(size_t) (r * nb + j)] = f16_to_f32(b[j].d);
-                }
-                continue;
-            }
             source_row(w, r / w.out, r % w.out, row.data());
-            for (int64_t j = 0; j < nb; j++) {
-                p.scales[(size_t) (r * nb + j)] = quantize_block(row.data() + j * kBlock, std::min(kBlock, w.in - j * kBlock), dst + (r * nb + j) * kBlock);
-            }
+            p.scales[(size_t) r] = quantize(row.data(), w.in, dst + r * padded);
         }
     }
     p.values = p.store.data();
 }
 
-/** The input of a product as the weight's format takes it: float32 (rounded to BF16 for BF16), or int8 blocks. */
+/** The input of a product as the weight's format takes it: float32 (rounded to BF16 for BF16), or int8 rows. */
 struct Input {
     std::vector<float> rounded;
     std::vector<int8_t> q;
     std::vector<float> scales;
     const float * x;
-    int64_t in, nb;
+    int64_t in, padded;
 
-    Input(const Packed & w, const float * x_in, int64_t t) : x(x_in), in(w.in), nb(blocks(w.in)) {
+    Input(const Packed & w, const float * x_in, int64_t t) : x(x_in), in(w.in), padded(blocks(w.in) * kBlock) {
         if (w.format == Format::BF16) {
             rounded.resize((size_t) (t * in));
             for (int64_t i = 0; i < t * in; i++) rounded[(size_t) i] = bf16_value(bf16_bits(x_in[i]));
             x = rounded.data();
         } else if (w.format == Format::Int8) {
-            q.resize((size_t) (t * nb * kBlock));
-            scales.resize((size_t) (t * nb));
-            for (int64_t r = 0; r < t; r++) {
-                for (int64_t j = 0; j < nb; j++) {
-                    scales[(size_t) (r * nb + j)] = quantize_block(x_in + r * in + j * kBlock, std::min(kBlock, in - j * kBlock), &q[(size_t) ((r * nb + j) * kBlock)]);
-                }
-            }
+            q.assign((size_t) (t * padded), 0);
+            scales.resize((size_t) t);
+            for (int64_t r = 0; r < t; r++) scales[(size_t) r] = quantize(x_in + r * in, in, &q[(size_t) (r * padded)]);
         }
     }
 };
 
 /**
- * y[n * stride + o] += tap `tap`'s product with input row r, for each (r, n) of `pairs`; int8 adds each block's integer
- * sum times its two scales, block after block, as the AVX-512 kernels do.
+ * y[n * stride + o] += tap `tap`'s product with input row r, for each (r, n) of `pairs`; int8 adds the row's integer sum
+ * times its two scales, as the AVX-512 kernels do.
  */
 void product(const Packed & w, const Input & in, int64_t tap, const std::vector<std::pair<int64_t, int64_t>> & pairs, float * y, int64_t stride) {
     static const std::vector<float> half = [] {
@@ -121,17 +107,12 @@ void product(const Packed & w, const Input & in, int64_t tap, const std::vector<
     for (int64_t o = 0; o < w.out; o++) {
         const int64_t r = tap * w.out + o;
         if (w.format == Format::Int8) {
-            const int8_t * wq = static_cast<const int8_t *>(w.values) + r * in.nb * kBlock;
-            const float * ws = &w.scales[(size_t) (r * in.nb)];
+            const int8_t * wq = static_cast<const int8_t *>(w.values) + r * in.padded;
             for (const auto & [src, n] : pairs) {
-                float acc = y[n * stride + o];
-                for (int64_t j = 0; j < in.nb; j++) {
-                    const int8_t * xq = &in.q[(size_t) ((src * in.nb + j) * kBlock)];
-                    int32_t sum = 0;
-                    for (int64_t i = 0; i < kBlock; i++) sum += (int32_t) xq[i] * wq[j * kBlock + i];
-                    acc = std::fma((float) sum, ws[j] * in.scales[(size_t) (src * in.nb + j)], acc);
-                }
-                y[n * stride + o] = acc;
+                const int8_t * xq = &in.q[(size_t) (src * in.padded)];
+                int32_t sum = 0;
+                for (int64_t i = 0; i < in.in; i++) sum += (int32_t) xq[i] * wq[i];
+                y[n * stride + o] = std::fma((float) sum, w.scales[(size_t) r] * in.scales[(size_t) src], y[n * stride + o]);
             }
             continue;
         }

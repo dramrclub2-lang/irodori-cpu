@@ -18,14 +18,15 @@ Muse. Earlier versions of the model are not read.
   out; a request for them gets the error `unsupported`.
 - `--precision` chooses what the DiT's and the codec's matrix products multiply, once for a run: `f32` (the default)
   the file's weights as they are, summed in float32; `bf16` weights and each product's input rounded to BF16
-  (vdpbf16ps); `int8` both in blocks of 32 with a scale each, as Q8_0, each block summed as integers (vpdpbusd). The
+  (vdpbf16ps); `int8` both as int8 with a scale for each row (a weight's output channel and tap, an input's frame),
+  each row's products summed as integers (vpdpbusd) and converted once. The
   text, caption and speaker encoders and the duration predictor run f32 at every precision; the attention, norms and
   activations are float32 throughout.
 - One binary runs both models and tells them apart by the file's keys (`irodori-tts.flow`,
   `irodori-tts.caption_condition`). It reads the F16 and Q8_0 GGUF files speech.cpp 0.16.0
   makes of them (`Irodori-TTS-1.3B-MF-v5-F16.gguf`, `Irodori-TTS-1.3B-v5-F16.gguf` and their Q8_0 files) with its own
-  reader; nothing of ggml is linked. A Q8_0 file runs at every precision: int8 takes its blocks as they are, and f32
-  keeps its values in half precision.
+  reader; nothing of ggml is linked. A Q8_0 file runs at every precision: int8 rounds its values again to a scale for
+  each row, and f32 keeps them in half precision.
 - It needs nothing of speech.cpp to run: `irodori-cpu pull` fetches those files from the repositories, revisions and
   SHA-256 that speech.cpp 3df264c's catalog pins (`tools/models.cpp`), into speech.cpp's model folder so that the two
   share them, and `irodori-cpu voice` makes voice files as `speech voice` does, the same file for the same latent.
@@ -313,7 +314,8 @@ The checks against the official dumps above (AVX-512; `tests/bounds.h` holds eac
 | Latent after every step, v5-Small / MF | 19.5 / 47.4 dB and up | 7.3 / 11.4 dB and up | 8.8 / 8.2 dB and up | 11.0 / 18.4 dB and up |
 | Whole synthesis, v5-Small / MF | 12.0 / 21.3 dB and up | 1.3 / 4.9 dB and up | 0.7 / 2.9 dB and up | 1.8 / 9.0 dB and up |
 
-A rounded product moves a step's velocity a little, and the steps carry it on into another take of the same
+The int8 column is of its blocks of 32; it rounds rows since 2026-12-13 (The int8 products, below). A rounded
+product moves a step's velocity a little, and the steps carry it on into another take of the same
 sentence, as Q8_0's weights alone do at f32 and a GPU's rounding does in speech.cpp; the audio is then far from the
 official waveform. The CER of `bench/cer.py`, speech-bench's 20 Japanese sentences with seeds 1 and 2 in the voice file
 (40 takes, 1,206 characters, one error 0.08 points), says it is the same speech:
@@ -503,6 +505,26 @@ threads, for a peak of 2,183 MiB. An idle worker then holds about 55 MB a second
 (2026-12-13). Since the residual unit was fused (Codec, above) the buffers are two, about 37 MB a second of
 the longest sentence.
 
+int8 then took one scale for each row, where it had one for each block of 32 values as Q8_0 has: a weight's output
+channel of a tap, rounded again from a Q8_0 file's values when it is packed, and a frame of a product's input. A
+term's integer sums are converted to float32 once instead of once a block, which had taken about a tenth of the
+products' time (timed with the conversions dropped: the codec 8% faster, a step of the DiT 9%). The plain kernels round
+and sum the same way and agree to the bit. Against the official dumps the codec came 23.2 to 33.6 dB away on every
+dump of both models (27.7 to 37.0 with the blocks), each guided branch 21.0 dB and up (25.6) and a step's velocity
+9.2 dB and up (15.2), so `tests/bounds.h` holds int8 to 20, 18 and 8 dB; the 30 dB it had held the codec to had been
+set from v5-Small-MF's dumps alone, and v5-Small's noise-kv was already at 27.7. `bench/cer.py`, int8 on 48a2081 and
+on a trial build that gave the same audio as this one byte for byte (2026-12-13):
+
+| | Blocks of 32 | Rows | The codec's rows alone |
+|---|---|---|---|
+| v5-Small-MF, 4 steps | 1.24% | 1.24% | 1.16% |
+| v5-Small, 40 steps | 1.00% | 0.91% | 1.00% |
+
+The same speech, so the user chose rows for the codec and the DiT alike (2026-12-13). Alternately with 48a2081, 3
+rounds each, int8: under `CPUQuota=150%` with 2 threads RTFx 4.845 to 5.531 (codec 18.96 to 16.37 s, sampling 11.24
+to 9.91 s), on 4 threads 6.950 to 7.874; the rounds were within 0.3%. The peak memory fell from 2,140 to 2,039 MiB,
+and loading a Q8_0 file at int8 took 0.9 s where it took 0.5 under the quota, as its values are rounded again.
+
 ### Voices from a caption
 
 v5-Small with a voice caption at int8, five seeds each, the sentence of `skills/irodori-cpu/scripts/candidates.py`
@@ -521,7 +543,8 @@ within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
-- int8's products run at 29 to 46% of vpdpbusd's peak, bf16's at 43 to 66% of vdpbf16ps's (above).
+- int8's products ran at 29 to 46% of vpdpbusd's peak with a scale for each block, before the codec's units were
+  fused and the scales went to rows; bf16's at 43 to 66% of vdpbf16ps's (above). Neither is measured again.
 - On mf-long the predicted length is 611 frames where the official code gives 610.
 - On Muse the codec still takes 61 to 64% of a long text's time with 0.1.2 (above), and Muse runs at 0.42 to 0.45 of
   the development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and reads memory at about 0.4 of

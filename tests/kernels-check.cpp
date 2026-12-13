@@ -48,7 +48,7 @@ Weight weight(DType type, int64_t in, int64_t out, int64_t k, std::mt19937 & g) 
     } else if (type == DType::Q8_0) {
         for (size_t at = 0; at < w.f32.size(); at += kQ8Block) {
             Q8Block b;
-            const float scale = quantize_block(&w.f32[at], kQ8Block, b.q);
+            const float scale = quantize(&w.f32[at], kQ8Block, b.q);
             b.d = f16_bits(scale);
             w.q8.push_back(b);
         }

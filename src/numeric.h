@@ -45,18 +45,19 @@ inline uint16_t f16_bits(float f) {
     return (uint16_t) (sign | (h + (rest > halfway || (rest == halfway && (h & 1u)))));
 }
 
-/** The inputs of an int8 product come in blocks of this many, each with its own scale, as Q8_0's. */
+/** An int8 product's rows are padded with zeros to a multiple of this many values, which its kernels take at once. */
 constexpr int64_t kBlock = 32;
 
 /**
- * Up to kBlock values as int8 and the scale that gives them back: q = round(v * 127 / max |v|), ties to even, and
- * scale max |v| / 127; the block's q past n are zero, and a block of zeros has scale 0. Weights and activations alike.
+ * n values as int8 and the scale that gives them back: q = round(v * 127 / max |v|), ties to even, and scale
+ * max |v| / 127; zeros alone have scale 0. An int8 product takes one scale for each row of a weight (an output channel
+ * of a tap) and one for each row of its input, so that a row's integer sum is converted to float32 once.
  */
-inline float quantize_block(const float * v, int64_t n, int8_t * q) {
+inline float quantize(const float * v, int64_t n, int8_t * q) {
     float most = 0;
     for (int64_t i = 0; i < n; i++) most = std::fmax(most, std::fabs(v[i]));
     const float inverse = most > 0 ? 127.0f / most : 0.0f;
-    for (int64_t i = 0; i < kBlock; i++) q[i] = i < n ? (int8_t) std::nearbyint(v[i] * inverse) : (int8_t) 0;
+    for (int64_t i = 0; i < n; i++) q[i] = (int8_t) std::nearbyint(v[i] * inverse);
     return most / 127.0f;
 }
 
