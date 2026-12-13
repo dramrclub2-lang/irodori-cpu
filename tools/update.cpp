@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "process.h"
+#include "release-keys.h"
+#include "release.h"
 #include "version.h"
 
 namespace fs = std::filesystem;
@@ -16,7 +18,7 @@ namespace irodori {
 
 namespace {
 
-constexpr const char * kRepository = "nyosegawa/irodori-cpu";
+constexpr const char * kRepository = IRODORI_RELEASE_REPOSITORY;
 
 std::string trimmed(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
@@ -39,10 +41,12 @@ std::vector<int> numbers(const std::string & version) {
 std::string latest() {
     if (!on_path("curl")) throw std::runtime_error("curl is needed to find the latest release");
     const std::string url = std::string("https://github.com/") + kRepository + "/releases/latest";
-    const Finished f = run({"curl", "-fsLI", "-o", "/dev/null", "-w", "%{url_effective}", url}, true, true);
+    const Finished f =
+        run({"curl", "-fsLI", "--proto", "=https", "--proto-redir", "=https", "-o", "/dev/null", "-w", "%{url_effective}", url}, true, true);
     const size_t tag = f.out.rfind("/v");
-    if (f.code != 0 || tag == std::string::npos) throw std::runtime_error("cannot read the latest release from " + url);
-    return trimmed(f.out.substr(tag + 2));
+    const std::string version = tag == std::string::npos ? std::string() : trimmed(f.out.substr(tag + 2));
+    if (f.code != 0 || !is_version(version)) throw std::runtime_error("cannot read the latest release from " + url);
+    return version;
 }
 
 // The installer's folder of this binary, ~/.local/share/irodori-cpu/<version>/, or empty when it was put elsewhere.
@@ -80,16 +84,13 @@ int update(int argc, char ** argv) {
         throw std::runtime_error("irodori-cpu " + newest + " is out, and this irodori-cpu was not put in place by install.sh, so it is left as "
                                  "it is: run install.sh, or pull and build again");
     }
-    std::fprintf(stderr, "irodori-cpu %s is out (this is %s); running the installer\n", newest.c_str(), current.c_str());
-    const std::string script = (fs::temp_directory_path() / ("irodori-cpu-install-" + newest + ".sh")).string();
-    const std::string tag = "v" + newest;
-    const Finished fetched =
-        run({"curl", "-fsSL", "-o", script, std::string("https://raw.githubusercontent.com/") + kRepository + "/" + tag + "/install.sh"}, false);
-    if (fetched.code != 0) throw std::runtime_error("cannot download install.sh of " + tag);
-    const Finished installed = run({"sh", script, "--version", newest, "--no-modify-path"}, false);
-    std::error_code e;
-    fs::remove(script, e);
-    return installed.code;
+    std::fprintf(stderr, "irodori-cpu %s is out (this is %s); installing it\n", newest.c_str(), current.c_str());
+    const ReleaseSource source{std::string("https://github.com/") + kRepository + "/releases/download", "=https", parse_signing_keys(kReleaseKeys)};
+    const fs::path root = installed_root();
+    const fs::path bin = fs::path(std::getenv("HOME")) / ".local" / "bin";
+    const std::string signer = install_release(source, newest, root, bin);
+    std::fprintf(stderr, "Installed irodori-cpu %s, signed with the key %s, in %s.\n", newest.c_str(), signer.c_str(), root.c_str());
+    return 0;
 }
 
 }  // namespace irodori

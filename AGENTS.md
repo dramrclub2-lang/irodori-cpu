@@ -70,13 +70,19 @@ Muse. Earlier versions of the model are not read.
 - `tools/`: the command `irodori-cpu`. `main.cpp` dispatches; `serve.cpp` is `worker`, which answers JSON Lines as
   speech.cpp's `speech worker` does for synthesis, and `say`, which writes a WAV file; `models.cpp` the two models'
   files, the model folder and `pull`, which runs the system's curl (`process.cpp`) and checks SHA-256 (`sha256.cpp`,
-  speech.cpp's); `voice.cpp` the voice command; `update.cpp` `update`, which runs the latest release's `install.sh`.
-  The version is CMakeLists.txt's, through `version.h.in`.
+  speech.cpp's); `voice.cpp` the voice command; `update.cpp` `update`, which finds the latest release and installs it
+  with `release.cpp`: SHA256SUMS's SSH signature (`signature.cpp`, P-256 in `p256.cpp`, `sha512.cpp`) checked against
+  the keys of `release-keys.pub`, compiled in through `release-keys.h.in`, then the archive's SHA-256, its binary's
+  version and the link renamed into place, nothing changed if a check fails. The version is CMakeLists.txt's, through
+  `version.h.in`.
 - `install.sh`: speech.cpp's installer for this program: a release from github.com into
-  `~/.local/share/irodori-cpu/<version>/`, linked from `~/.local/bin`.
+  `~/.local/share/irodori-cpu/<version>/`, linked from `~/.local/bin`, its signature checked with ssh-keygen where the
+  system has it, against `release_keys`, the lines of `tools/release-keys.pub`.
 - `.github/workflows/build.yml`: every push builds the Linux x64 archive on ubuntu-22.04 (libstdc++ and libgcc linked
-  in, glibc 2.34 or later), runs `kernels-check`, and checks what the binary needs; a tag `v<version>` that matches
-  CMakeLists.txt's version publishes the archive and SHA256SUMS as a release.
+  in, glibc 2.34 or later), runs `kernels-check`, `signature-check` and `update-check`, and checks what the binary
+  needs and that install.sh's keys are `tools/release-keys.pub`'s; a tag `v<version>` that matches CMakeLists.txt's
+  version attests the archive and makes it and SHA256SUMS a draft release, which the maintainer signs and publishes
+  (`release` skill).
 - `README.md` (Japanese, the default) and `README.en.md` (English) say the same; `docs/` (Japanese) holds what the
   README points to: `options.md`, `worker.md` and `accuracy.md`.
 - `tests/`: checks against the official implementation, on the dumps that speech.cpp's
@@ -86,6 +92,9 @@ Muse. Earlier versions of the model are not read.
   `<model.gguf> <dump dir>...`, with the plain kernels under `IRODORI_KERNELS=plain` and at a precision under
   `IRODORI_PRECISION=bf16` or `int8`; `tests/meta.h` reads a dump's `meta.json` and `tests/bounds.h` holds each
   precision's bounds. `kernels-check` compares the CPU's kernels with the plain ones at every precision and weight type.
+  `signature-check` and `update-check` check what `update` checks a release with, on `tests/data/signature`, which
+  `tests/make-signature-data.py` writes: Wycheproof's P-256 vectors, OpenSSL's verdicts, SHA-512 digests, SSH
+  signatures of throwaway keys and fake releases.
 - `tools/gguf-dump`: a GGUF file's keys and tensors.
 - `skills/`: the agent skills; `.claude/skills` and `.agents/skills` link to it.
 - `bench/`: measurements: `speechcpp-baseline.sh` (speech.cpp's worker on v5-Small-MF), `small-runs.sh` (v5-Small
@@ -612,6 +621,7 @@ Skills live in `skills/`. Whenever a task matches one, use it; each holds steps 
 - `irodori-cpu`: for the people who use irodori-cpu, and their agents on Muse: installing it, making a voice file,
   reading a sentence or a long text aloud. It is what the README's Muse section points to; keep it true to the
   release.
-- `release`: the version, the tag, and checking the published release with install.sh and `update`.
+- `release`: the version, the tag, the maintainer's signature, the keys, and checking the published release with
+  install.sh and `update`.
 - `docs`: a change that alters what a user does or sees, and writing README.md, README.en.md or `docs/`.
 - `speed-up`: making a stage faster or smaller, checking its output, timing it, and measuring on Muse.

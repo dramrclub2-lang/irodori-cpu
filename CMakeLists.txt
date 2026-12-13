@@ -8,6 +8,12 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 find_package(Threads REQUIRED)
 configure_file(tools/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h)
+# What `update` trusts and where it looks, compiled in; a rehearsal of the release steps builds with others.
+set(IRODORI_RELEASE_KEYS ${CMAKE_SOURCE_DIR}/tools/release-keys.pub CACHE FILEPATH "Public keys releases are signed with")
+set(IRODORI_RELEASE_REPOSITORY nyosegawa/irodori-cpu CACHE STRING "GitHub repository releases come from")
+file(READ ${IRODORI_RELEASE_KEYS} IRODORI_RELEASE_KEYS_TEXT)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${IRODORI_RELEASE_KEYS})
+configure_file(tools/release-keys.h.in ${CMAKE_BINARY_DIR}/generated/release-keys.h @ONLY)
 # A release runs on any Linux with the glibc it was built against or later, without the compiler's libraries.
 option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
 
@@ -50,9 +56,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     target_link_libraries(peak PRIVATE Threads::Threads)
 endif()
 
-add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/models.cpp tools/process.cpp tools/sha256.cpp tools/voice.cpp tools/update.cpp)
+# What `update` checks a release with, and its tests.
+add_library(irodori-release STATIC tools/release.cpp tools/signature.cpp tools/p256.cpp tools/sha256.cpp tools/sha512.cpp tools/process.cpp)
+target_include_directories(irodori-release PUBLIC tools)
+target_compile_options(irodori-release PRIVATE -Wall -Wextra)
+
+add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/models.cpp tools/voice.cpp tools/update.cpp)
 target_include_directories(irodori-cpu PRIVATE ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(irodori-cpu PRIVATE irodori)
+target_link_libraries(irodori-cpu PRIVATE irodori irodori-release)
 if(IRODORI_STATIC_RUNTIME)
     target_link_options(irodori-cpu PRIVATE -static-libstdc++ -static-libgcc)
 endif()
@@ -80,3 +91,9 @@ target_link_libraries(synthesis-check PRIVATE irodori)
 
 add_executable(encoder-check tests/encoder-check.cpp)
 target_link_libraries(encoder-check PRIVATE irodori)
+
+add_executable(signature-check tests/signature-check.cpp)
+target_link_libraries(signature-check PRIVATE irodori-release)
+
+add_executable(update-check tests/update-check.cpp)
+target_link_libraries(update-check PRIVATE irodori-release)

@@ -1,0 +1,2 @@
+# The keys irodori-cpu's releases are signed with, in OpenSSH's public key format, one per line, each named by its
+# comment. update trusts a release that one of them signed; install.sh carries the same lines.

@@ -1,18 +1,21 @@
 ---
 name: release
-description: Release a new version of irodori-cpu. Covers what must be true before it, choosing the version, raising it in CMakeLists.txt, the tag that builds and publishes the Linux x64 archive and SHA256SUMS, and checking the published release on a Linux machine as a new user meets it, `update` from the previous release included. Use when asked to release, publish, cut or tag a version, bump the version, or check that install.sh or `update` works (リリース、バージョンを上げる、タグを打つ、公開、インストールを確かめる、update を試す). Not for measuring or speeding up (speed-up) or for rewriting the README or docs (docs).
+description: Release a new version of irodori-cpu. Covers what must be true before it, choosing the version, raising it in CMakeLists.txt, the tag that builds the Linux x64 archive and SHA256SUMS as a draft, the maintainer's signature that publishes it, the keys, and checking the published release on a Linux machine as a new user meets it, `update` from the previous release included. Use when asked to release, publish, cut or tag a version, bump the version, or check that install.sh or `update` works (リリース、バージョンを上げる、タグを打つ、署名、公開、インストールを確かめる、update を試す). Not for measuring or speeding up (speed-up) or for rewriting the README or docs (docs).
 ---
 
 # Releasing irodori-cpu
 
-A release is the archive CI builds from a tag `v<version>`. `install.sh` installs the latest one, and `irodori-cpu
-update` runs the install.sh of the latest tag, so a published tag is what every user's next install or update gets.
-**Never delete, move or re-push a published tag or release**: an installed irodori-cpu compares its version with the
-latest tag, and a moved tag would install other code under the same version.
+A release is the archive CI builds from a tag `v<version>`, published once the maintainer has signed its SHA256SUMS
+on their Mac. `irodori-cpu update` installs the latest release only when SHA256SUMS.sig holds for one of the keys in
+`tools/release-keys.pub`, which it is built with, and install.sh checks the same with ssh-keygen where the system has
+it. The agent prepares and tags a release and checks it once published; it cannot sign, and a release nobody signed
+stays a draft that nothing installs. **Never delete, move or re-push a published tag or release**: an installed
+irodori-cpu compares its version with the latest tag, and a moved tag would install other code under the same version.
 
 ## 1. Before the release
 
 - Everything the release carries is on main and main's CI is green (`gh run list --branch main --limit 1`).
+- `tools/release-keys.pub` holds the keys (The keys, below); CI refuses to make a release without one.
 - Read what changed: `git log --oneline v<previous>..main`.
 - A change to the computation (a kernel, a stage, the sampler) has passed the checks against the official dumps and
   `kernels-check` on the development machine (speed-up skill).
@@ -29,7 +32,7 @@ latest tag, and a moved tag would install other code under the same version.
 - Raise it in one commit on main, with nothing else in it: `Release X.Y.Z`, and a body listing what the release brings
   in a few lines. Push it and wait for its CI.
 
-## 3. Tag and publish
+## 3. Tag, sign and publish
 
 ```sh
 git fetch origin && git tag vX.Y.Z origin/main && git push origin vX.Y.Z
@@ -37,8 +40,37 @@ gh run watch "$(gh run list --branch vX.Y.Z --limit 1 --json databaseId --jq '.[
 gh release view vX.Y.Z
 ```
 
-The release lists `irodori-cpu-X.Y.Z-linux-x64.tar.gz` and `SHA256SUMS`. If the run fails, fix the cause on main and
-release the next patch version; do not move the tag.
+CI attests that it built the archive from the tag and makes a draft release with `irodori-cpu-X.Y.Z-linux-x64.tar.gz`
+and `SHA256SUMS`. If the run fails, fix the cause on main and release the next patch version; do not move the tag.
+
+Then ask the maintainer to sign and publish it on their Mac, from this repository's folder:
+
+```sh
+sh skills/release/scripts/sign.sh vX.Y.Z
+```
+
+It shows the commits since the latest release and asks before signing; the signature takes Touch ID once. It
+publishes the release only if the attestation, the archive's SHA-256 and the signature all hold. Wait for it, then
+check that `gh release view vX.Y.Z` lists `SHA256SUMS.sig` and is no longer a draft.
+
+## The keys
+
+`tools/release-keys.pub` holds the public halves, one line each, named by their comment: `primary`, in the Secure
+Enclave of the maintainer's Mac (Secretive), and `backup`, a software key with a passphrase on an external drive.
+A release signed by either holds. install.sh carries the same lines in `release_keys`, and CI fails when they differ.
+The keys a release carries are the ones the *next* update checks with, so a change of keys takes effect one release
+later:
+
+- The Mac is lost or replaced: the maintainer makes a new primary key, the release that puts it in
+  `tools/release-keys.pub` (and drops the old one) is signed with the backup key (`sign.sh vX.Y.Z --key <backup>`),
+  and the releases after it with the new key.
+- A key may have been used by someone else: the next release drops it and is signed with the other key. An
+  irodori-cpu older than that release still trusts the dropped key until it updates.
+- Both keys are lost: no update can be checked any more. Users must install again with install.sh, which is to be
+  announced outside GitHub too.
+
+To rehearse these steps without touching the real releases, build with another repository and other keys:
+`cmake -B build -DIRODORI_RELEASE_REPOSITORY=<owner>/<repo> -DIRODORI_RELEASE_KEYS=<file>`.
 
 ## 4. Check what was published
 
@@ -50,8 +82,8 @@ bash install-check.sh ref.wav --expect X.Y.Z                  # a new user: curl
 bash install-check.sh ref.wav --expect X.Y.Z --from <previous> # an existing user: update moves the previous release
 ```
 
-Each run installs into an empty, temporary home folder and prints a line per check; its exit status is the number of
-checks that failed. Add `--fresh-models` once in a while to fetch the model as a new user does (1.65 GB). The first
+Each run installs into an empty, temporary home folder and prints a line per check, the signature's included; its exit
+status is the number of checks that failed. Add `--fresh-models` once in a while to fetch the model as a new user does (1.65 GB). The first
 release has no previous one, so the `--from` run waits for the second.
 
 A cloud machine is stopped when the checks end, whatever they found.

@@ -1,8 +1,8 @@
 name: build
 
 # Every push and pull request builds the Linux x64 archive a release publishes and runs the checks that need no model;
-# a tag v* publishes it. The binary is built on the oldest Ubuntu GitHub hosts, with libstdc++ and libgcc linked in, so
-# that it needs nothing but a glibc as old as GLIBC_FLOOR.
+# a tag v* makes it a draft release, which is published once signed. The binary is built on the oldest Ubuntu GitHub
+# hosts, with libstdc++ and libgcc linked in, so that it needs nothing but a glibc as old as GLIBC_FLOOR.
 on:
   push:
     branches: [main]
@@ -35,6 +35,14 @@ jobs:
           build/irodori-cpu --help > /dev/null
           # The plain kernels against this host's AVX-512 ones, where it has them; no model is read.
           build/kernels-check
+          # What update checks a release with, on test keys and fake releases.
+          build/signature-check tests/data/signature
+          build/update-check tests/data/signature
+      - name: Check that install.sh carries the release keys
+        shell: bash
+        run: |
+          diff <(grep -v '^#' tools/release-keys.pub | grep -v '^$') <(sed -n "/^release_keys='$/,/^'$/p" install.sh | sed '1d;$d') ||
+            { echo "::error::install.sh's release_keys and tools/release-keys.pub differ."; exit 1; }
       # The binary needs no glibc newer than the floor and no shared library but glibc's.
       - name: Check what the binary needs
         run: |
@@ -71,6 +79,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -83,13 +94,24 @@ jobs:
             echo "::error::The tag $GITHUB_REF_NAME does not match CMakeLists.txt's version $version."
             exit 1
           fi
+      - name: Check that the release can be checked
+        run: |
+          if ! grep -q '^ecdsa-sha2-nistp256 ' tools/release-keys.pub; then
+            echo "::error::tools/release-keys.pub has no key, so no irodori-cpu could check this release."
+            exit 1
+          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux-x64
           path: dist
-      - name: Release
+      # The attestation says that this workflow built the archive from this tag, which sign.sh checks before signing.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      # A draft is not the latest release until it is signed and published by hand (the release skill).
+      - name: Release as a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --draft --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
             --notes "irodori-cpu for Linux x64 (glibc 2.34 or later), Irodori-TTS v5-Small and v5-Small-MF on the CPU. install.sh installs it."
