@@ -130,8 +130,10 @@ main() {
     if [ "$(readlink "$link" 2>/dev/null || true)" = "$target" ] && [ -x "$target" ]; then
         say "irodori-cpu $version is installed already, in $(home "$root/$version")."
     else
-        # Nothing goes under the home folder until the archive is checked and its irodori-cpu starts.
-        work=$(mktemp -d "${TMPDIR:-/tmp}/irodori-cpu-install.XXXXXX")
+        # The release is checked in a folder beside the versions, removed whatever happens, so that it is renamed into
+        # place on one file system: mv across file systems copies, and could not keep the owner on Muse's VM.
+        mkdir -p "$root"
+        work=$(mktemp -d "$root/.install.XXXXXX")
         trap 'rm -rf "$work"' EXIT
         trap 'rm -rf "$work"; exit 1' INT TERM
         base=https://github.com/$repository/releases/download/v$version

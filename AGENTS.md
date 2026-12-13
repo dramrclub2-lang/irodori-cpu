@@ -204,6 +204,10 @@ Build with `cmake -B build && cmake --build build -j`.
   0.1.2. The first run, its file read from disk, was 13% slower than the last in its codec too (42.52 against 37.37
   s), not only in its load and text stage. One short `say` with 2 threads at int8 (2.20 s of speech, its stages 1.05
   and 1.14 s) then took 2.32 and 2.49 s, so about 1.3 s of loading warm, where 0.1.1's took 2.1 to 2.4 s.
+- The VM reaches the network through an egress proxy its environment names (`https_proxy=http://hatch-egress-proxy:3128`
+  and `CURL_CA_BUNDLE=/run/hatch/egress-tls/ca-bundle.pem`, a CA of its own); a command run under `env -i` loses them,
+  and curl then fails with `wrong version number` (2026-12-14). install.sh moving a release from /tmp into
+  /home/hatch warned that mv could not keep the files' owner, so it now unpacks beside the installed versions.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
