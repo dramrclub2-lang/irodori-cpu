@@ -103,7 +103,7 @@ Build with `cmake -B build && cmake --build build -j`.
 - At start the CPU is read with cpuid, the kernels are chosen, and the choice is logged. A CPU without the x86 set runs
   the plain kernels, and says so.
 
-### Muse's VM (measured 2026-11-02 to 2026-12-12)
+### Muse's VM (measured 2026-11-02 to 2026-12-13)
 
 - KVM (cloud-hypervisor) with a systemd-nspawn container, Ubuntu 24.04, 4 vCPU, 7.8 GiB, no GPU.
 - The host changes when the VM is replaced: AMD EPYC 9D25 (Zen 5) or Intel Xeon Platinum 8321HC (Cooper Lake,
@@ -143,6 +143,21 @@ Build with `cmake -B build && cmake --build build -j`.
   threads (3.25 at int8, 1.68 at f32, above), Muse runs at 0.35 of its speed at int8 and 0.40 at f32: the codec, whose
   work outside the products takes the same time at every precision, is 71% of the time at int8, so int8 gains less
   here. These runs predate the codec's buffers being reused (Codec, below).
+- The same runs with 0.1.2 and the bench of its tag, 28df146 (2026-12-13, AMD EPYC 9D25, booted 11:48:08, steal under
+  1%, the same sentences and voice file, the VM not replaced between runs):
+
+  | Run | RTFx | Load | Peak memory | Text | Sampling | Codec |
+  |---|---|---|---|---|---|---|
+  | int8, 2 threads | 1.846 | 6.2 s | 2.12 GiB | 3.48 s | 27.61 s | 50.42 s (61%) |
+  | f32, 2 threads | 0.834 | 6.2 s | 2.47 GiB | 2.30 s | 61.94 s | 117.01 s (64%) |
+  | int8, 1 thread | 1.378 | 5.8 s | 2.13 GiB | 2.86 s | 37.11 s | 69.55 s (63%) |
+  | int8, 2 threads again | 1.987 | 3.4 s | 2.13 GiB | 1.91 s | 25.88 s | 48.07 s (63%) |
+
+  Against 0.1.1, int8 on 2 threads is 1.66 to 1.68 times as fast (the codec 1.9 times, the sampling 1.2 to 1.3), f32
+  1.26 times and int8 on 1 thread 1.50 times; 2 threads run 1.34 to 1.44 times as fast as one. Against the development
+  machine under `CPUQuota=150%` with 2 threads on 0308039 (4.38 at int8, 1.93 at f32, Precision below), Muse runs at
+  0.42 to 0.45 of its speed at int8 and 0.43 at f32, where 0.1.1 ran at 0.35 and 0.40: the codec's work outside the
+  products, which kept int8 from gaining on Muse, is what 0.1.2 cut most.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
@@ -459,12 +474,12 @@ within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
 - int8's products run at 29 to 46% of vpdpbusd's peak, bf16's at 43 to 66% of vdpbf16ps's (above).
 - On mf-long the predicted length is 611 frames where the official code gives 610.
-- On Muse the codec took 71% of a long text's time at int8 with 0.1.1 (above), where the 1.5-CPU runs on the
-  development machine had led us to expect RTFx near 1.4 and Muse gave 1.11 to 1.18. 0308039 runs v5-Small-MF at int8
-  under the same quota on the development machine at 4.38 where 0.1.1 ran at 3.25; Muse is not yet measured with it.
-  perf there put the int8 products at 64% of the time, the snakes with the rounding of the products' inputs at 13%
-  and the attention at 7%; the int8 tile was fastest at its 6 rows of 4 to 8 (the codec of mf-long 2.34 s against
-  2.42 to 2.62 s on 4 threads).
+- On Muse the codec still takes 61 to 64% of a long text's time with 0.1.2 (above), and Muse runs at 0.42 to 0.45 of
+  the development machine's speed under `CPUQuota=150%`, where one thread alone ran at about half; why the quota on
+  the development machine does not stand for Muse more closely is not found (the shared L1 and L2 caches of Muse's
+  vCPUs are a guess). perf on the development machine put the int8 products at 64% of the time, the snakes with the
+  rounding of the products' inputs at 13% and the attention at 7%; the int8 tile was fastest at its 6 rows of 4 to 8
+  (the codec of mf-long 2.34 s against 2.42 to 2.62 s on 4 threads).
 - On Muse a load from disk still takes about 6 s, and the first request after it spends about 1.2 s more in the text
   stage. That stage probably reads the text encoders' embedding rows from the file, which `release()` let the system
   drop; not checked. Why one `say` of 0.1.0 took 14 s where a worker was ready in 5.2 s is not known.
