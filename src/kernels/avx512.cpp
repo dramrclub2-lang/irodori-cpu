@@ -175,7 +175,7 @@ void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha
 
 const Kernels & avx512_kernels() {
     static const Kernels k{"avx512", Precision::F32, avx512::pack, avx512::conv1d, avx512::conv_transpose, avx512::snake,
-                           avx512::snake_conv1d, avx512::snake_conv_transpose, avx512::residual_unit, attention, swiglu, sigmoid_gate};
+                           avx512::snake_conv1d, avx512::snake_conv_transpose, avx512::residual_units, attention, swiglu, sigmoid_gate};
     return k;
 }
 

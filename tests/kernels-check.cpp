@@ -1,8 +1,8 @@
 // Checks the fastest kernels this CPU runs against the plain ones, at every precision and from every weight type:
 // random weights and inputs through a linear layer, a dilated convolution and a transposed one. int8 must agree to the
 // bit, since both add the same integer sums in the same order; float32, half and BF16 only to their summation order's
-// rounding, since the plain kernels sum in another order. The codec's residual unit, which the fastest kernels fuse,
-// must give its parts' values to the bit in the same set.
+// rounding, since the plain kernels sum in another order. The codec's residual units, which the fastest kernels fuse,
+// must give their parts' values to the bit in the same set.
 //
 // usage: kernels-check
 
@@ -114,33 +114,46 @@ int main() {
                             pass ? "ok    " : "FAILED", std::isinf(d) ? "equal" : (std::to_string(d) + " dB").c_str());
             }
 
-            // 250 rows, which the fused unit takes in chunks of 96, the last one short.
+            // Two units on 250 rows, which the fused units take in chunks of 96, the last one short, the second's input
+            // rounded as the first writes its sums.
             const int64_t t = 250, c = 96;
-            Weight w1 = weight(type, c, c, 7, g), w2 = weight(type, c, c, 1, g);
             const Format f = format_for(p, type, "weight");
-            Packed a1, a2;
-            fast.pack(w1.source, f, a1);
-            fast.pack(w2.source, f, a2);
-            std::vector<float> x((size_t) (t * c)), alpha1((size_t) c), alpha2((size_t) c), inv1((size_t) c), inv2((size_t) c), b1((size_t) c), b2((size_t) c);
-            for (float & v : x) v = unit(g);
-            for (int64_t i = 0; i < c; i++) {
-                alpha1[(size_t) i] = 0.5f + std::fabs(unit(g));
-                alpha2[(size_t) i] = 0.5f + std::fabs(unit(g));
-                inv1[(size_t) i] = 1.0f / alpha1[(size_t) i];
-                inv2[(size_t) i] = 1.0f / alpha2[(size_t) i];
-                b1[(size_t) i] = 0.1f * unit(g);
-                b2[(size_t) i] = 0.1f * unit(g);
+            std::vector<Weight> ws;
+            std::vector<Packed> packed(4);
+            std::vector<std::vector<float>> params;
+            for (int i = 0; i < 4; i++) {
+                ws.push_back(weight(type, c, c, i % 2 ? 1 : 7, g));
+                fast.pack(ws.back().source, f, packed[(size_t) i]);
             }
-            const Snake s1{alpha1.data(), inv1.data()}, s2{alpha2.data(), inv2.data()};
+            // alpha, inv_alpha and the bias of each of the four snakes and convolutions.
+            for (int i = 0; i < 4; i++) {
+                std::vector<float> alpha((size_t) c), inv((size_t) c), bias((size_t) c);
+                for (int64_t k = 0; k < c; k++) {
+                    alpha[(size_t) k] = 0.5f + std::fabs(unit(g));
+                    inv[(size_t) k] = 1.0f / alpha[(size_t) k];
+                    bias[(size_t) k] = 0.1f * unit(g);
+                }
+                params.push_back(alpha);
+                params.push_back(inv);
+                params.push_back(bias);
+            }
+            auto snake_of = [&](int i) { return Snake{params[(size_t) (3 * i)].data(), params[(size_t) (3 * i + 1)].data()}; };
+            auto bias_of = [&](int i) { return params[(size_t) (3 * i + 2)].data(); };
+            const ResidualUnit units[2] = {{snake_of(0), &packed[0], bias_of(0), 3, snake_of(1), &packed[1], bias_of(1)},
+                                           {snake_of(2), &packed[2], bias_of(2), 9, snake_of(3), &packed[3], bias_of(3)}};
+            std::vector<float> x((size_t) (t * c));
+            for (float & v : x) v = unit(g);
             std::vector<float> fused = x, parts = x, work(x.size()), h(x.size()), y(x.size());
-            fast.residual_unit(fused.data(), t, {s1, &a1, b1.data(), 3, s2, &a2, b2.data()}, work.data());
-            fast.snake_conv1d(parts.data(), t, s1, work.data(), a1, b1.data(), 3, h.data());
-            fast.snake_conv1d(h.data(), t, s2, h.data(), a2, b2.data(), 1, y.data());
-            for (size_t i = 0; i < parts.size(); i++) parts[i] += y[i];
+            fast.residual_units(fused.data(), t, units, 2, work.data());
+            for (const ResidualUnit & u : units) {
+                fast.snake_conv1d(parts.data(), t, u.snake1, work.data(), *u.conv1, u.bias1, u.dilation, h.data());
+                fast.snake_conv1d(h.data(), t, u.snake2, h.data(), *u.conv2, u.bias2, 1, y.data());
+                for (size_t i = 0; i < parts.size(); i++) parts[i] += y[i];
+            }
             const bool same = fused == parts;
             ok = ok && same;
-            std::printf("%-5s from %-4s %-14s %s\n", precision_name(p), type == DType::F32 ? "F32" : type == DType::F16 ? "F16" : "Q8_0", "residual unit",
-                        same ? "ok     equal to its parts" : "FAILED not equal to its parts");
+            std::printf("%-5s from %-4s %-14s %s\n", precision_name(p), type == DType::F32 ? "F32" : type == DType::F16 ? "F16" : "Q8_0", "residual units",
+                        same ? "ok     equal to their parts" : "FAILED not equal to their parts");
         }
     }
     std::printf(ok ? "ok\n" : "FAILED\n");

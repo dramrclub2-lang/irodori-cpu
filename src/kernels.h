@@ -91,10 +91,10 @@ struct Kernels {
                                  const float * bias, int64_t stride, float * y);
 
     /**
-     * The residual unit on x[T, C] in place, with the same values as its snake_conv1d's and the sum. work [T, C] may be
-     * taken for snake1, as snake_conv1d takes it.
+     * n residual units one after another on x[T, C] in place, with the same values as their snake_conv1d's and sums.
+     * work [T, C] may be taken for each snake1, as snake_conv1d takes it.
      */
-    void (*residual_unit)(float * x, int64_t t, const ResidualUnit & u, float * work);
+    void (*residual_units)(float * x, int64_t t, const ResidualUnit * units, int n, float * work);
 
     /**
      * y[n_q, heads * head_dim] = softmax(scale q k^T) v for each head, over q[n_q, heads * head_dim] and k and

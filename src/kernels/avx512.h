@@ -25,7 +25,7 @@ void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, con
                   int64_t dilation, float * y);
 void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
                           int64_t stride, float * y);
-void residual_unit(float * x, int64_t t, const ResidualUnit & u, float * work);
+void residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work);
 
 // sin^2 x for |x| below about 1e4: x - q pi/2 = r in three parts, then sin r by the minimax polynomial of Cephes's sinf
 // on [-pi/4, pi/4], squared, and for odd q cos^2 r = 1 - sin^2 r, which is at least 1/2 there: one polynomial, where

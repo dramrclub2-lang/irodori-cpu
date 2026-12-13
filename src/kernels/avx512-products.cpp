@@ -96,9 +96,10 @@ private:
 // The rounded inputs, one product's at a time on each thread. Allocated for each product, the codec's largest (46 MB
 // for 10 s of speech) were mapped and faulted in afresh every time, 1.7% of the codec's time at int8 under 1.5 CPUs
 // (2026-12-13).
-thread_local Scratch<uint16_t> t_bf16;
-thread_local Scratch<uint8_t> t_u8;
-thread_local Scratch<float> t_scales;
+// Two sets, so that the codec's residual units can round the next unit's input while they read their own.
+thread_local Scratch<uint16_t> t_bf16[2];
+thread_local Scratch<uint8_t> t_u8[2];
+thread_local Scratch<float> t_scales[2];
 
 /**
  * A row of a product's input in the weight's format, by the same rounding as numeric.h's, so that the plain kernels
@@ -136,33 +137,40 @@ struct Input {
     uint16_t * bf16 = nullptr;
     uint8_t * u8 = nullptr;
     float * scales = nullptr;
-    const void * x;
+    const void * x = nullptr;
+    int64_t row = 0, nb = 0;
 
-    Input(const Packed & w, const float * x_in, int64_t t, const Snake * pre = nullptr) : x(x_in) {
-        const int64_t in = w.in;
-        // Row r of the input, through the chunk's buffer when it is a snake's.
-        auto row_of = [&](int64_t r, float * snaked) -> const float * {
-            if (!pre) return x_in + r * in;
-            snake_row(x_in + r * in, snaked, in, *pre);
-            return snaked;
-        };
-        if (!rounds_input(w)) return;
-        const int64_t nb = blocks(in), row = w.format == Format::BF16 ? even(in) : nb * kBlock;
+    /** Room for t rows of a rounding product's input in the thread's scratch `set`, each filled by round(). */
+    Input(const Packed & w, int64_t t, int set) : nb(blocks(w.in)) {
         if (w.format == Format::BF16) {
-            bf16 = t_bf16.get(t * row);
+            row = even(w.in);
+            bf16 = t_bf16[set].get(t * row);
             x = bf16;
         } else {
-            u8 = t_u8.get(t * row);
-            scales = t_scales.get(t * nb);
+            row = nb * kBlock;
+            u8 = t_u8[set].get(t * row);
+            scales = t_scales[set].get(t * nb);
             x = u8;
         }
+    }
+
+    Input(const Packed & w, const float * x_in, int64_t t, const Snake * pre = nullptr) : x(x_in) {
+        if (!rounds_input(w)) return;
+        *this = Input(w, t, 0);
+        const int64_t in = w.in;
         parallel_for((t + kChunk - 1) / kChunk, [&](int64_t c) {
+            // Row r's snake goes through the chunk's buffer.
             const std::unique_ptr<float[]> snaked(pre ? new float[(size_t) in] : nullptr);
             for (int64_t r = c * kChunk; r < std::min(t, (c + 1) * kChunk); r++) {
-                round_row(w, row_of(r, snaked.get()), bf16 ? bf16 + r * row : nullptr, u8 ? u8 + r * row : nullptr,
-                          scales ? scales + r * nb : nullptr);
+                if (pre) snake_row(x_in + r * in, snaked.get(), in, *pre);
+                round(w, r, pre ? snaked.get() : x_in + r * in);
             }
         });
+    }
+
+    /** Row r from the values xr. */
+    void round(const Packed & w, int64_t r, const float * xr) const {
+        round_row(w, xr, bf16 ? bf16 + r * row : nullptr, u8 ? u8 + r * row : nullptr, scales ? scales + r * nb : nullptr);
     }
 };
 
@@ -373,23 +381,18 @@ thread_local Scratch<uint16_t> t_unit_bf16;
 thread_local Scratch<uint8_t> t_unit_u8;
 
 /**
- * The residual unit a chunk of kChunk rows at a time: conv1's rows, then the snake of them rounded, conv2 and the sum,
- * while the chunk is in the cache. conv1's input is taken for all rows first, as its taps reach across chunks.
+ * A residual unit a chunk of kChunk rows at a time: conv1's rows from its input `in`, then the snake of them rounded,
+ * conv2 and the sum, while the chunk is in the cache. With `next`, the next unit's input is rounded from the chunk's
+ * sums into `after` too, as conv1's taps reach across chunks and so need all rows rounded before them.
  * Unfused, conv2 and the sum streamed each layer's activations through memory again, conv2 at 20 to 34% of vpdpbusd's
  * peak where conv1 ran at 56 to 74%; fused, the codec of the 20 sentences took 19.81 s where it took 22.62 at int8
  * under 1.5 CPUs with 2 threads (development machine, 2026-12-13).
  */
-void fused_unit(float * x, int64_t t, const ResidualUnit & u, float * work) {
+void unit(float * x, int64_t t, const ResidualUnit & u, const Input & in, const ResidualUnit * next, const Input & after) {
     const Packed & w1 = *u.conv1, & w2 = *u.conv2;
     if (w2.k != 1 || w2.in != w1.out || w2.out != w1.in) {
         throw std::logic_error("a residual unit's conv2 is not a linear layer back to its input");
     }
-    const float * x1 = x;
-    if (!rounds_input(w1)) {
-        snake(x, work, t, w1.in, u.snake1.alpha, u.snake1.inv_alpha);
-        x1 = work;
-    }
-    const Input in(w1, x1, t, rounds_input(w1) ? &u.snake1 : nullptr);
     const Product p1 = convolution(in, t, w1, u.bias1, u.dilation, nullptr);
     const int64_t c = w1.in, mid = w1.out, nb = blocks(mid);
     const int64_t bytes = std::max(row_bytes(w1), row_bytes(w2)), most_blocks = std::max(blocks(w1.in), nb);
@@ -405,7 +408,7 @@ void fused_unit(float * x, int64_t t, const ResidualUnit & u, float * work) {
         uint16_t * bf16 = w2.format == Format::BF16 ? t_unit_bf16.get(kChunk * even(mid)) : nullptr;
         uint8_t * u8 = w2.format == Format::Int8 ? t_unit_u8.get(kChunk * nb * kBlock) : nullptr;
         float * scales = w2.format == Format::Int8 ? t_unit_scales.get(kChunk * nb) : nullptr;
-        float * snaked = t_unit_x.get(kChunk * mid);
+        float * snaked = t_unit_x.get(kChunk * std::max(mid, c));
         for (int64_t i = 0; i < n; i++) {
             float * s = snaked + i * mid;
             snake_row(q1.y + i * mid, s, mid, u.snake2);
@@ -422,7 +425,36 @@ void fused_unit(float * x, int64_t t, const ResidualUnit & u, float * work) {
             const __mmask16 m = lanes(n * c - i);
             _mm512_mask_storeu_ps(xr + i, m, _mm512_add_ps(_mm512_maskz_loadu_ps(m, xr + i), _mm512_maskz_loadu_ps(m, a + i)));
         }
+        if (!next) return;
+        for (int64_t i = 0; i < n; i++) {
+            snake_row(xr + i * c, snaked, c, next->snake1);
+            after.round(*next->conv1, r0 + i, snaked);
+        }
     });
+}
+
+/**
+ * The units one after another. Where the products round their input, each unit rounds the next one's as it writes
+ * its sums, into the other scratch set, which spares reading the layer back for it; where they multiply float32,
+ * snake1 is written to work for each unit, as the next one's would take another buffer of the layer.
+ */
+void units(float * x, int64_t t, const ResidualUnit * us, int n, float * work) {
+    if (n == 0) return;
+    if (!rounds_input(*us[0].conv1)) {
+        for (int j = 0; j < n; j++) {
+            snake(x, work, t, us[j].conv1->in, us[j].snake1.alpha, us[j].snake1.inv_alpha);
+            const Input in(*us[j].conv1, work, t);
+            unit(x, t, us[j], in, nullptr, in);
+        }
+        return;
+    }
+    Input in(*us[0].conv1, x, t, &us[0].snake1);
+    for (int j = 0; j < n; j++) {
+        const ResidualUnit * next = j + 1 < n ? &us[j + 1] : nullptr;
+        const Input after = next ? Input(*next->conv1, t, (j + 1) % 2) : in;
+        unit(x, t, us[j], in, next, after);
+        in = after;
+    }
 }
 
 void convolve_transposed(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y,
@@ -465,7 +497,7 @@ void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * w
     convolve_transposed(work, t, w, bias, stride, y, nullptr);
 }
 
-void residual_unit(float * x, int64_t t, const ResidualUnit & u, float * work) { fused_unit(x, t, u, work); }
+void residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work) { units(x, t, us, n, work); }
 
 }  // namespace avx512
 }  // namespace irodori

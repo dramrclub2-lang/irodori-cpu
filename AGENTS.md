@@ -443,6 +443,13 @@ precision, and the codec needs two buffers where it kept three. Alternately with
 
 The rounds of each build were within 0.9% of each other; the sampling's time did not move.
 
+The three units of a block are then one call (`residual_units`): where the products round their input, each unit
+rounds the next one's from its sums as it writes them, into a second set of scratch buffers, which spares reading the
+layer back for it. At f32 the next unit's snake would need another buffer of the layer, so f32 writes each snake1 to
+work as before. The values are again their parts' to the bit and the audio the same byte for byte. Alternately with
+644403c, 3 rounds each, int8: under `CPUQuota=150%` with 2 threads RTFx 4.700 to 4.841 (codec 19.77 to 18.87 s), on 4
+threads 6.829 to 6.956 (codec 13.10 to 12.67 s); the rounds were within 0.4%, and the peak memory stayed at 2,140 MiB.
+
 ### The DiT's attention
 
 perf on the worker at int8 under `CPUQuota=150%` with 2 threads, after the codec's changes above (2026-12-13): the
