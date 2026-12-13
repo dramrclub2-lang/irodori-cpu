@@ -206,8 +206,10 @@ Build with `cmake -B build && cmake --build build -j`.
   and 1.14 s) then took 2.32 and 2.49 s, so about 1.3 s of loading warm, where 0.1.1's took 2.1 to 2.4 s.
 - The VM reaches the network through an egress proxy its environment names (`https_proxy=http://hatch-egress-proxy:3128`
   and `CURL_CA_BUNDLE=/run/hatch/egress-tls/ca-bundle.pem`, a CA of its own); a command run under `env -i` loses them,
-  and curl then fails with `wrong version number` (2026-12-14). install.sh moving a release from /tmp into
-  /home/hatch warned that mv could not keep the files' owner, so it now unpacks beside the installed versions.
+  and curl then fails with `wrong version number` (2026-12-14). Commands run as root there, so GNU tar gives unpacked
+  files the archive's owner (CI's uid 1001) unless told `--no-same-owner`, and chown to it is refused under
+  /home/hatch and, at times, elsewhere: install.sh's tar failed, and its mv from /tmp warned that it could not keep
+  the owner. install.sh now unpacks beside the installed versions with `--no-same-owner`, as update does.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.

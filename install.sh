@@ -153,7 +153,9 @@ main() {
             actual=$(shasum -a 256 "$work/$archive" | cut -d' ' -f1)
         fi
         [ "$actual" = "$sha256" ] || fail "the SHA-256 of $archive is $actual, not $sha256; nothing was installed"
-        tar -xzf "$work/$archive" -C "$work" || fail "cannot unpack $archive"
+        # Run as root (as commands are on Muse's VM), GNU tar would give the files the archive's owner, CI's uid 1001,
+        # which the system may refuse.
+        tar -xzf "$work/$archive" -C "$work" --no-same-owner || fail "cannot unpack $archive"
         unpacked=$work/irodori-cpu-$version-linux-x64
         started=$("$unpacked/irodori-cpu" --version 2>&1) || fail "the unpacked irodori-cpu does not start: $started"
         [ "$started" = "irodori-cpu $version" ] || fail "the unpacked irodori-cpu says \"$started\", not irodori-cpu $version"
