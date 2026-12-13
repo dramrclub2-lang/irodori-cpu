@@ -300,6 +300,20 @@ official waveform. The CER of `bench/cer.py`, speech-bench's 20 Japanese sentenc
 | v5-Small, 16 steps, same | 0.535 | 0.841 | 1.093 |
 | Peak memory, v5-Small-MF / v5-Small | 3.12 / 3.15 GiB | 2.99 / 3.03 GiB | 2.39 / 2.41 GiB |
 
+The same script on 0308039, after the changes of Codec, The DiT's attention, Threads and The int8 products below
+(2026-12-13, booted 2026-12-12 15:55 UTC, steal 0%; the CER was not measured again, as the audio moved only by the
+snake's rounding, about 1e-6):
+
+| Run | f32 | bf16 | int8 |
+|---|---|---|---|
+| v5-Small-MF, 4 steps, 4 threads | 2.64 | 4.54 | 6.41 |
+| v5-Small, 40 steps, 4 threads | 0.362 | 0.614 | 0.867 |
+| v5-Small, 16 steps, 4 threads | 0.797 | 1.356 | 1.915 |
+| v5-Small-MF under `CPUQuota=150%`, 2 threads | 1.93 | 3.29 | 4.38 |
+| v5-Small, 40 steps, same | 0.274 | 0.466 | 0.629 |
+| v5-Small, 16 steps, same | 0.599 | 1.018 | 1.377 |
+| Peak memory, v5-Small-MF / v5-Small | 3.12 / 3.15 GiB | 2.99 / 3.03 GiB | 2.13 / 2.20 GiB |
+
 Against the peak of the instruction each precision runs on (`bench/share.py`), the sampling's products ran at 78 to
 81% of the float32 FMA's at f32, 61 to 66% of vdpbf16ps's at bf16 and 43 to 46% of vpdpbusd's at int8, and the
 codec's at 66%, 43% and 29%: int8 pays a scale and a conversion per block of 32 inputs, its tiles keep 6 rows, and each
@@ -445,10 +459,12 @@ within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
 - int8's products run at 29 to 46% of vpdpbusd's peak, bf16's at 43 to 66% of vdpbf16ps's (above).
 - On mf-long the predicted length is 611 frames where the official code gives 610.
-- On Muse the codec takes 71% of a long text's time at int8 (above), where the 1.5-CPU runs on the development machine
-  had led us to expect RTFx near 1.4 and Muse gave 1.11 to 1.18. Those runs predate the codec's reused buffers
-  (Codec, above), which cut the codec's time by 19% at int8 under the same quota on the development machine; Muse is not yet
-  measured with them. What remains of the codec at int8 is its products (29% of vpdpbusd's peak) and the snakes.
+- On Muse the codec took 71% of a long text's time at int8 with 0.1.1 (above), where the 1.5-CPU runs on the
+  development machine had led us to expect RTFx near 1.4 and Muse gave 1.11 to 1.18. 0308039 runs v5-Small-MF at int8
+  under the same quota on the development machine at 4.38 where 0.1.1 ran at 3.25; Muse is not yet measured with it.
+  perf there put the int8 products at 64% of the time, the snakes with the rounding of the products' inputs at 13%
+  and the attention at 7%; the int8 tile was fastest at its 6 rows of 4 to 8 (the codec of mf-long 2.34 s against
+  2.42 to 2.62 s on 4 threads).
 - On Muse a load from disk still takes about 6 s, and the first request after it spends about 1.2 s more in the text
   stage. That stage probably reads the text encoders' embedding rows from the file, which `release()` let the system
   drop; not checked. Why one `say` of 0.1.0 took 14 s where a worker was ready in 5.2 s is not known.
