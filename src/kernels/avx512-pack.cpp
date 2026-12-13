@@ -27,12 +27,35 @@ void source_row(const Source & w, int64_t tap, int64_t o, float * row) {
         for (; i + 16 <= w.in; i += 16) _mm512_storeu_ps(row + i, _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(h + i))));
         for (; i < w.in; i++) row[i] = f16_to_f32(h[i]);
     } else {
+        // A Q8_0 row is whole blocks.
         const Q8Block * b = static_cast<const Q8Block *>(w.data) + at / kQ8Block;
         for (int64_t j = 0; j * kQ8Block < w.in; j++) {
-            const float scale = f16_to_f32(b[j].d);
-            for (int64_t i = 0; i < kQ8Block && j * kQ8Block + i < w.in; i++) row[j * kQ8Block + i] = scale * b[j].q[i];
+            const __m512 scale = _mm512_set1_ps(f16_to_f32(b[j].d));
+            for (int64_t i = 0; i < kQ8Block; i += 16) {
+                const __m512 q = _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b[j].q + i))));
+                _mm512_storeu_ps(row + j * kQ8Block + i, _mm512_mul_ps(scale, q));
+            }
         }
     }
+}
+
+/** quantize() of n values, 16 at a time, and the sum of the int8 values. */
+float quantize_row(const float * v, int64_t n, int8_t * q, int32_t * sum) {
+    auto lanes = [](int64_t k) { return k >= 16 ? (__mmask16) 0xffff : (__mmask16) ((1u << k) - 1); };
+    __m512 most = _mm512_setzero_ps();
+    for (int64_t i = 0; i < n; i += 16) most = _mm512_max_ps(most, _mm512_abs_ps(_mm512_maskz_loadu_ps(lanes(n - i), v + i)));
+    const float m = _mm512_reduce_max_ps(most);
+    const __m512 inverse = _mm512_set1_ps(m > 0 ? 127.0f / m : 0.0f);
+    __m512i total = _mm512_setzero_si512();
+    for (int64_t i = 0; i < n; i += 16) {
+        const __mmask16 l = lanes(n - i);
+        const __m512i r = _mm512_cvt_roundps_epi32(_mm512_mul_ps(_mm512_maskz_loadu_ps(l, v + i), inverse),
+                                                   _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        _mm512_mask_cvtepi32_storeu_epi8(q + i, l, r);
+        total = _mm512_add_epi32(total, r);
+    }
+    *sum = _mm512_reduce_add_epi32(total);
+    return m / 127.0f;
 }
 
 }  // namespace
@@ -94,9 +117,8 @@ void pack(const Source & w, Format format, Packed & p) {
                 for (int64_t i = 0; i < in; i++) panel[(i / 2 * kCols + o % kCols) * 2 + i % 2] = bf16_bits(row[(size_t) i]);
             } else {
                 source_row(w, tap, o, row.data());
-                const float scale = quantize(row.data(), in, q.data());
-                int32_t sum = 0;
-                for (int64_t i = 0; i < in; i++) sum += q[(size_t) i];
+                int32_t sum;
+                const float scale = quantize_row(row.data(), in, q.data(), &sum);
                 for (int64_t j = 0; j < nb; j++) {
                     int8_t * panel = reinterpret_cast<int8_t *>(p.store.data()) + ((tap * ot + tile) * nb + j) * kBlock * kCols;
                     for (int64_t i = 0; i < kBlock; i += 4) std::memcpy(panel + (i / 4 * kCols + o % kCols) * 4, &q[(size_t) (j * kBlock + i)], 4);

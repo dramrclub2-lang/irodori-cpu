@@ -523,7 +523,10 @@ on a trial build that gave the same audio as this one byte for byte (2026-12-13)
 The same speech, so the user chose rows for the codec and the DiT alike (2026-12-13). Alternately with 48a2081, 3
 rounds each, int8: under `CPUQuota=150%` with 2 threads RTFx 4.845 to 5.531 (codec 18.96 to 16.37 s, sampling 11.24
 to 9.91 s), on 4 threads 6.950 to 7.874; the rounds were within 0.3%. The peak memory fell from 2,140 to 2,039 MiB,
-and loading a Q8_0 file at int8 took 0.9 s where it took 0.5 under the quota, as its values are rounded again.
+and loading a Q8_0 file at int8 took 0.9 s where it took 0.5 under the quota, as its values are rounded again. Reading
+a Q8_0 block and rounding a row 16 values at a time, with the same values, then brought one short `say` under the
+quota with 2 threads to 0.62 to 0.66 s, where it had taken 1.12 to 1.13 s, and 0.77 to 0.78 s before the rows (3
+rounds each, alternately).
 
 ### Voices from a caption
 
