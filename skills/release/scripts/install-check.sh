@@ -31,7 +31,8 @@ trap 'rm -rf "$H"' EXIT
 models=${SPEECH_MODEL_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/speech.cpp/models}
 [ "$fresh" = yes ] && models=$H/models
 I=$H/.local/bin/irodori-cpu
-install=https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh
+# IRODORI_RELEASE_REPOSITORY names another repository for a rehearsal of the release steps.
+install=https://raw.githubusercontent.com/${IRODORI_RELEASE_REPOSITORY:-nyosegawa/irodori-cpu}/main/install.sh
 failed=0
 results=()
 

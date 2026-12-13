@@ -8,10 +8,11 @@
 #   sh skills/release/scripts/sign.sh vX.Y.Z [--key KEY]
 #
 # KEY (or $IRODORI_SIGNING_KEY) is the primary key's public half, whose private half Secretive holds, or the backup
-# key's private file, whose passphrase ssh-keygen asks for.
+# key's private file, whose passphrase ssh-keygen asks for. IRODORI_RELEASE_REPOSITORY names another repository for a
+# rehearsal of these steps.
 set -eu
 
-repository=nyosegawa/irodori-cpu
+repository=${IRODORI_RELEASE_REPOSITORY:-nyosegawa/irodori-cpu}
 namespace=irodori-cpu-release
 secretive=$HOME/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
 
@@ -47,7 +48,7 @@ main() {
     git merge-base --is-ancestor "$commit" origin/main || fail "$tag ($commit) is not on main"
     draft=$(gh release view "$tag" --repo "$repository" --json isDraft --jq .isDraft) || fail "there is no release $tag yet; wait for CI"
     [ "$draft" = true ] || fail "release $tag is published already, and a published release is never changed"
-    previous=$(gh release view --repo "$repository" --json tagName --jq .tagName)
+    previous=$(gh release view --repo "$repository" --json tagName --jq .tagName 2>/dev/null || true)
 
     work=$(mktemp -d "${TMPDIR:-/tmp}/irodori-cpu-sign.XXXXXX")
     trap 'rm -rf "$work"' EXIT
@@ -65,8 +66,8 @@ main() {
         --source-ref "refs/tags/$tag" >/dev/null ||
         fail "the archive's attestation does not say that build.yml built it from $tag: it may have been replaced in the draft"
 
-    printf '\nirodori-cpu %s, commit %s, built by build.yml from the tag.\nSince %s:\n' "$tag" "$commit" "$previous"
-    git log --oneline "$previous..$tag"
+    printf '\nirodori-cpu %s, commit %s, built by build.yml from the tag.\nSince %s:\n' "$tag" "$commit" "${previous:-the start}"
+    if [ -n "$previous" ]; then git log --oneline "$previous..$tag"; else git log --oneline "$tag"; fi
     printf '\nSHA256SUMS:\n'
     cat "$work/assets/SHA256SUMS"
     printf '\nSign and publish %s? [y/N] ' "$tag"
