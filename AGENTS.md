@@ -179,6 +179,22 @@ Build with `cmake -B build && cmake --build build -j`.
   `taskset` to vCPUs 0 and 1 (sharing L2) or 0 and 2 (sharing L3 only), alternately with no pinning, 2 rounds: 75.7 to
   77.7 s of synthesis warm, the placements within 1% of each other, so pinning gains nothing. The first, cold run took
   89.8 s (load 6.5 s, text 4.20 s).
+- The long text again with 0.1.3 and the bench of its tag, 7ee286b (2026-12-13, AMD EPYC 9D25, booted 17:18:00, the
+  first run 11 minutes after, steal under 0.6%, the same sentences and voice file, the VM not replaced between runs):
+
+  | Run | RTFx | Load | Peak memory | Text | Sampling | Codec |
+  |---|---|---|---|---|---|---|
+  | int8, 2 threads | 2.160 | 6.4 s | 1.82 GiB | 4.14 s | 22.50 s | 42.52 s (60%) |
+  | f32, 2 threads | 0.891 | 5.4 s | 2.52 GiB | 1.83 s | 58.81 s | 108.95 s (64%) |
+  | int8, 1 thread | 1.732 | 1.5 s | 1.99 GiB | 2.51 s | 31.03 s | 53.57 s (61%) |
+  | int8, 2 threads again | 2.471 | 1.5 s | 1.99 GiB | 1.92 s | 21.66 s | 37.37 s (61%) |
+
+  Against 0.1.2, int8 on 2 threads is 1.17 to 1.24 times as fast, f32 1.07 times and int8 on 1 thread 1.26 times; 2
+  threads run 1.25 to 1.43 times as fast as one. Against the development machine under `CPUQuota=150%` with 2 threads
+  on 9062993 (5.51 at int8, 2.00 at f32), Muse runs at 0.39 to 0.45 of its speed at int8 and 0.45 at f32, as with
+  0.1.2. The first run, its file read from disk, was 13% slower than the last in its codec too (42.52 against 37.37
+  s), not only in its load and text stage. One short `say` with 2 threads at int8 (2.20 s of speech, its stages 1.05
+  and 1.14 s) then took 2.32 and 2.49 s, so about 1.3 s of loading warm, where 0.1.1's took 2.1 to 2.4 s.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
