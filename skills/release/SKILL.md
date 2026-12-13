@@ -50,7 +50,9 @@ sh skills/release/scripts/sign.sh vX.Y.Z
 ```
 
 It shows the commits since the latest release and asks before signing; the signature takes Touch ID once. It
-publishes the release only if the attestation, the archive's SHA-256 and the signature all hold. Wait for it, then
+publishes the release only if the attestation, the archive's SHA-256 and the signature all hold. The repository has
+immutable releases on (since 0.1.5): once published, a release's files and tag can no longer change, so everything is
+attached while it is a draft. Wait for it, then
 check that `gh release view vX.Y.Z` lists `SHA256SUMS.sig` and is no longer a draft.
 
 ## The keys
