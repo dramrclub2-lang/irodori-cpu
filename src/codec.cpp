@@ -6,7 +6,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "parallel.h"
 #include "stages.h"
 
 namespace irodori {
@@ -14,7 +13,6 @@ namespace irodori {
 namespace {
 
 constexpr int kResidualUnits = 3;
-constexpr int64_t kAddChunk = 1 << 16;
 
 }  // namespace
 
@@ -88,8 +86,8 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         s *= rates_[b];
         most = std::max(most, t * (int64_t) s * conv("codec.dec.blk." + std::to_string(b) + ".up").out);
     }
-    // Three buffers of the largest layer's output, reused by every layer and left uninitialized, since each kernel
-    // writes all of its output: a zero-filled vector for each layer took 23% of the codec's time at int8 under 1.5 CPUs.
+    // Two buffers of the largest layer's output, reused by every layer and left uninitialized, since each kernel writes
+    // all of its output: a zero-filled vector for each layer took 23% of the codec's time at int8 under 1.5 CPUs.
     // They are kept between sentences and grown as needed: allocated for each, they were faulted in afresh, 5% of the
     // codec's time there (2026-12-13).
     if (most > kept_) {
@@ -98,15 +96,14 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     }
     float * x = buffers_[0].get();
     float * a = buffers_[1].get();
-    float * h = buffers_[2].get();
     auto run = [&](const Conv & c, const float * in, float * y) {
         count_macs((double) t * c.in * c.out * c.k);
         k_.conv1d(in, t, c.w, c.bias, 1, y);
     };
     // The snake of `in`, then the convolution; work takes the snake where the products multiply float32.
-    auto snake_run = [&](const Snake & s, const Conv & c, const float * in, float * work, float * y, int64_t dilation = 1) {
+    auto snake_run = [&](const Snake & s, const Conv & c, const float * in, float * work, float * y) {
         count_macs((double) t * c.in * c.out * c.k);
-        k_.snake_conv1d(in, t, s, work, c.w, c.bias, dilation, y);
+        k_.snake_conv1d(in, t, s, work, c.w, c.bias, 1, y);
     };
     auto report = [&](const char * name, const float * y, int64_t c) {
         if (stage) stage(name, y, t, c);
@@ -129,12 +126,9 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         c = up.out;
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
-            snake_run(snake(res + ".snake1"), conv(res + ".conv1"), x, a, h, dilation);
-            snake_run(snake(res + ".snake2"), conv(res + ".conv2"), h, h, a);
-            const int64_t n = t * c;
-            parallel_for((n + kAddChunk - 1) / kAddChunk, [&](int64_t i) {
-                for (int64_t k = i * kAddChunk; k < std::min(n, (i + 1) * kAddChunk); k++) x[k] += a[k];
-            });
+            const Conv & conv1 = conv(res + ".conv1"), & conv2 = conv(res + ".conv2");
+            count_macs((double) t * (conv1.in * conv1.out * conv1.k + conv2.in * conv2.out * conv2.k));
+            k_.residual_unit(x, t, {snake(res + ".snake1"), &conv1.w, conv1.bias, dilation, snake(res + ".snake2"), &conv2.w, conv2.bias}, a);
         }
         report(("codec_block" + std::to_string(b)).c_str(), x, c);
     }

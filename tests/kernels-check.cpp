@@ -1,7 +1,8 @@
 // Checks the fastest kernels this CPU runs against the plain ones, at every precision and from every weight type:
 // random weights and inputs through a linear layer, a dilated convolution and a transposed one. int8 must agree to the
 // bit, since both add the same integer sums in the same order; float32, half and BF16 only to their summation order's
-// rounding, since the plain kernels sum in another order.
+// rounding, since the plain kernels sum in another order. The codec's residual unit, which the fastest kernels fuse,
+// must give its parts' values to the bit in the same set.
 //
 // usage: kernels-check
 
@@ -112,6 +113,34 @@ int main() {
                 std::printf("%-5s from %-4s %-14s %s SNR %s\n", precision_name(p), type == DType::F32 ? "F32" : type == DType::F16 ? "F16" : "Q8_0", s.name,
                             pass ? "ok    " : "FAILED", std::isinf(d) ? "equal" : (std::to_string(d) + " dB").c_str());
             }
+
+            // 250 rows, which the fused unit takes in chunks of 96, the last one short.
+            const int64_t t = 250, c = 96;
+            Weight w1 = weight(type, c, c, 7, g), w2 = weight(type, c, c, 1, g);
+            const Format f = format_for(p, type, "weight");
+            Packed a1, a2;
+            fast.pack(w1.source, f, a1);
+            fast.pack(w2.source, f, a2);
+            std::vector<float> x((size_t) (t * c)), alpha1((size_t) c), alpha2((size_t) c), inv1((size_t) c), inv2((size_t) c), b1((size_t) c), b2((size_t) c);
+            for (float & v : x) v = unit(g);
+            for (int64_t i = 0; i < c; i++) {
+                alpha1[(size_t) i] = 0.5f + std::fabs(unit(g));
+                alpha2[(size_t) i] = 0.5f + std::fabs(unit(g));
+                inv1[(size_t) i] = 1.0f / alpha1[(size_t) i];
+                inv2[(size_t) i] = 1.0f / alpha2[(size_t) i];
+                b1[(size_t) i] = 0.1f * unit(g);
+                b2[(size_t) i] = 0.1f * unit(g);
+            }
+            const Snake s1{alpha1.data(), inv1.data()}, s2{alpha2.data(), inv2.data()};
+            std::vector<float> fused = x, parts = x, work(x.size()), h(x.size()), y(x.size());
+            fast.residual_unit(fused.data(), t, {s1, &a1, b1.data(), 3, s2, &a2, b2.data()}, work.data());
+            fast.snake_conv1d(parts.data(), t, s1, work.data(), a1, b1.data(), 3, h.data());
+            fast.snake_conv1d(h.data(), t, s2, h.data(), a2, b2.data(), 1, y.data());
+            for (size_t i = 0; i < parts.size(); i++) parts[i] += y[i];
+            const bool same = fused == parts;
+            ok = ok && same;
+            std::printf("%-5s from %-4s %-14s %s\n", precision_name(p), type == DType::F32 ? "F32" : type == DType::F16 ? "F16" : "Q8_0", "residual unit",
+                        same ? "ok     equal to its parts" : "FAILED not equal to its parts");
         }
     }
     std::printf(ok ? "ok\n" : "FAILED\n");

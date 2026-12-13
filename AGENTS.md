@@ -40,7 +40,8 @@ Muse. Earlier versions of the model are not read.
 - `src/gguf.*`: the GGUF reader (the file mapped, its keys and its F32, F16, Q8_0 and BF16 tensors).
 - `src/kernels.h`: the interface every ISA's kernels fill, the precisions and the packed weight;
   `src/kernels/plain.cpp` the plain ones; `src/kernels/avx512-products.cpp` the AVX-512 matrix products of every
-  format and `src/kernels/avx512.cpp` the rest; `src/kernels/dispatch.cpp` the choice of a set for the CPU and the
+  format and the codec's fused residual unit, `src/kernels/avx512-pack.cpp` the packing of their weights and
+  `src/kernels/avx512.cpp` the rest; `src/kernels/dispatch.cpp` the choice of a set for the CPU and the
   precision. `src/numeric.h`: the rounding to half precision and BF16 and the int8 quantization that every set shares,
   so that the plain kernels multiply the same values.
 - `src/stages.*`: each request stage's time and multiply-adds, which the worker's `end` line gives.
@@ -421,6 +422,27 @@ b73f456, 3 rounds each:
 | int8, 4 threads | 5.859 | 6.079 | 16.40 s | 15.46 s |
 | f32, under `CPUQuota=150%`, 2 threads | 1.905 | 1.908 | 52.29 s | 52.29 s |
 
+Each operation of the codec timed on mf-long at int8 with 4 threads (0989123, 2026-12-13): conv1 ran at 56 to 74% of
+vpdpbusd's peak, but in the two largest blocks (192 channels at 24 kHz and 96 at 48 kHz, 450 MB a layer for its
+24.4 s) conv2, a linear layer, ran at 20 to 34%, and conv2 and the residual add took 0.46 of the codec's 2.35 s: each
+streamed the layer through memory again. perf put a third of the rounding of the products' inputs on the load of the
+activations. Converting the int8 sums once a convolution's tap instead of once a block of 32 (wrong values, timed only)
+made the codec 8% faster and a step of the DiT 9%, so the scales are not where int8 loses most.
+
+A residual unit is now one kernel (`residual_unit`): conv1's input is rounded for all rows, as its taps reach across
+them, and then each chunk of 96 rows goes through conv1, the snake and rounding of its output, conv2 and the sum while
+it is in the cache. Its values are its parts' to the bit (`kernels-check`), the audio is the same byte for byte at every
+precision, and the codec needs two buffers where it kept three. Alternately with 0989123, 3 rounds each:
+
+| Run | RTFx before | RTFx after | Codec before | Codec after | Peak memory before / after |
+|---|---|---|---|---|---|
+| int8, under `CPUQuota=150%`, 2 threads | 4.333 | 4.685 | 22.62 s | 19.81 s | 2,182 / 2,140 MiB |
+| f32, same | 1.916 | 1.996 | 51.65 s | 48.55 s | 3,190 / 3,191 MiB |
+| int8, 4 threads | 6.345 | 6.809 | 14.72 s | 13.12 s | 2,183 / 2,140 MiB |
+| f32, 4 threads | 2.619 | 2.701 | 37.08 s | 35.29 s | 3,191 / 3,190 MiB |
+
+The rounds of each build were within 0.9% of each other; the sampling's time did not move.
+
 ### The DiT's attention
 
 perf on the worker at int8 under `CPUQuota=150%` with 2 threads, after the codec's changes above (2026-12-13): the
@@ -467,11 +489,12 @@ Each product's rounded input was allocated for it, and the codec's largest (46 M
 system afresh each time, to be faulted in page by page; it is now kept for the thread and grown as needed. Alternately
 with 6d66b52, 3 rounds each, int8: under `CPUQuota=150%` with 2 threads RTFx 4.234 to 4.288 (codec 23.55 to 23.14 s),
 on 4 threads 6.226 to 6.295; the peak memory rose from 2,151 to 2,158 MiB, and the process keeps that storage between
-sentences. The codec's three buffers are kept too, grown to the longest sentence so far: in the same runs, which
+sentences. The codec's buffers are kept too, grown to the longest sentence so far: in the same runs, which
 alternated the three builds, RTFx 4.288 to 4.424 under the quota (codec 23.14 to 22.03 s) and 6.295 to 6.446 on 4
 threads, for a peak of 2,183 MiB. An idle worker then holds about 55 MB a second of its longest sentence, 0.55 GB for
 10 s and 1.3 GB for 24 s, against the 5.5 GiB all of Muse's processes can use; the user chose the speed
-(2026-12-13).
+(2026-12-13). Since the residual unit was fused (Codec, above) the buffers are two, about 37 MB a second of
+the longest sentence.
 
 ### Voices from a caption
 

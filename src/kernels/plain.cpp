@@ -203,6 +203,13 @@ void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * w
     conv_transpose(work, t, w, bias, stride, y);
 }
 
+void residual_unit(float * x, int64_t t, const ResidualUnit & u, float * work) {
+    std::vector<float> h((size_t) (t * u.conv1->out)), a((size_t) (t * u.conv2->out));
+    snake_conv1d(x, t, u.snake1, work, *u.conv1, u.bias1, u.dilation, h.data());
+    snake_conv1d(h.data(), t, u.snake2, h.data(), *u.conv2, u.bias2, 1, a.data());
+    for (size_t i = 0; i < a.size(); i++) x[i] += a[i];
+}
+
 void attention(const float * q, int64_t n_q, const float * k, const float * v, int64_t n_kv, int64_t heads,
                int64_t head_dim, float scale, float * y) {
     const int64_t width = heads * head_dim;
@@ -241,7 +248,7 @@ void sigmoid_gate(float * y, const float * g, int64_t n) {
 
 const Kernels & plain_kernels() {
     static const Kernels k{"plain", Precision::F32, pack, conv1d, conv_transpose, snake, snake_conv1d,
-                           snake_conv_transpose, attention, swiglu, sigmoid_gate};
+                           snake_conv_transpose, residual_unit, attention, swiglu, sigmoid_gate};
     return k;
 }
 

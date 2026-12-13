@@ -5,8 +5,16 @@
 #include <algorithm>
 
 #include "kernels.h"
+#include "numeric.h"
 
 namespace irodori::avx512 {
+
+// The packed weights' tiles of output channels, which pack() lays out and the products read.
+constexpr int64_t kCols = 32;
+
+inline int64_t tiles(int64_t out) { return (out + kCols - 1) / kCols; }
+inline int64_t blocks(int64_t in) { return (in + kBlock - 1) / kBlock; }
+inline int64_t even(int64_t in) { return (in + 1) / 2 * 2; }
 
 void pack(const Source & w, Format format, Packed & p);
 
@@ -17,6 +25,7 @@ void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, con
                   int64_t dilation, float * y);
 void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
                           int64_t stride, float * y);
+void residual_unit(float * x, int64_t t, const ResidualUnit & u, float * work);
 
 // sin^2 x for |x| below about 1e4: x - q pi/2 = r in three parts, then sin r by the minimax polynomial of Cephes's sinf
 // on [-pi/4, pi/4], squared, and for odd q cos^2 r = 1 - sin^2 r, which is at least 1/2 there: one polynomial, where

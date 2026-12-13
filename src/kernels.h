@@ -51,6 +51,17 @@ struct Snake {
     const float * inv_alpha;
 };
 
+/** The codec's residual unit: x += conv2(snake2(conv1(snake1(x)))), conv2 a linear layer back to x's channels. */
+struct ResidualUnit {
+    Snake snake1;
+    const Packed * conv1;
+    const float * bias1;
+    int64_t dilation;
+    Snake snake2;
+    const Packed * conv2;
+    const float * bias2;
+};
+
 /*
  * Activations are time-major: a [T, C] array holds frame t's C channels at x + t * C.
  */
@@ -78,6 +89,12 @@ struct Kernels {
                          int64_t dilation, float * y);
     void (*snake_conv_transpose)(const float * x, int64_t t, const Snake & s, float * work, const Packed & w,
                                  const float * bias, int64_t stride, float * y);
+
+    /**
+     * The residual unit on x[T, C] in place, with the same values as its snake_conv1d's and the sum. work [T, C] may be
+     * taken for snake1, as snake_conv1d takes it.
+     */
+    void (*residual_unit)(float * x, int64_t t, const ResidualUnit & u, float * work);
 
     /**
      * y[n_q, heads * head_dim] = softmax(scale q k^T) v for each head, over q[n_q, heads * head_dim] and k and

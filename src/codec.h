@@ -45,7 +45,7 @@ private:
     int latent_dim_, hop_, sample_rate_, reach_ = 0;
     std::vector<int64_t> rates_;
     std::map<std::string, Conv> convs_;
-    mutable std::unique_ptr<float[]> buffers_[3];  // decode's, [kept_] each
+    mutable std::unique_ptr<float[]> buffers_[2];  // decode's, [kept_] each
     mutable int64_t kept_ = 0;
 };
 
