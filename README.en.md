@@ -27,7 +27,7 @@
 
 irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), a Japanese speech synthesis model, on computers without a GPU. It speaks in the voice of a reference recording, or in a voice and a way of speaking described in words.
 
-- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 2.2 seconds of speech a second, 5.8 times speech.cpp on the CPU. With `--precision int8` it makes 4.0.
+- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 2.6 seconds of speech a second, about 7 times speech.cpp on the CPU. With `--precision int8` it makes 6.4.
 - **One binary.** No Python and no CUDA. A model is fetched the first time it is used.
 - **Used as speech.cpp's worker is.** It speaks the JSON Lines of `speech worker` and shares its voice files.
 - **Checked against the official code.** Every stage, from the text's normalization to the audio, is compared with the official implementation.
@@ -117,16 +117,16 @@ Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with
 
 `--precision` chooses the precision of the DiT's and the codec's matrix products. `f32`, the default, is the closest to the official implementation. `bf16` and `int8` are faster, and give another take of the same sentence.
 
-Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences (about 150 s of speech), on 2026-12-11. The numbers are seconds of speech made a second (RTFx).
+Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences (about 150 s of speech): the speed and memory on 2026-12-13, the CER on 2026-12-11. The numbers are seconds of speech made a second (RTFx).
 
 | | `f32` | `bf16` | `int8` |
 |---|---|---|---|
-| v5-Small-MF, 4 steps, 4 threads | 2.18 | 3.02 | 4.03 |
-| v5-Small, 40 steps, 4 threads | 0.340 | 0.543 | 0.750 |
-| v5-Small, 16 steps, 4 threads | 0.728 | 1.124 | 1.549 |
-| v5-Small-MF, capped at 1.5 CPUs, 2 threads | 1.68 | 2.46 | 3.25 |
+| v5-Small-MF, 4 steps, 4 threads | 2.64 | 4.54 | 6.41 |
+| v5-Small, 40 steps, 4 threads | 0.362 | 0.614 | 0.867 |
+| v5-Small, 16 steps, 4 threads | 0.797 | 1.356 | 1.915 |
+| v5-Small-MF, capped at 1.5 CPUs, 2 threads | 1.93 | 3.29 | 4.38 |
 | CER heard by qwen3-asr-1.7b, MF / v5-Small | 1.74% / 1.00% | 1.82% / 1.08% | 1.16% / 0.91% |
-| Peak memory, MF | 3.1 GiB | 3.0 GiB | 2.4 GiB |
+| Peak memory, MF | 3.1 GiB | 3.0 GiB | 2.1 GiB |
 
 speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v5-Small at 40 steps. `bf16` needs AVX512_BF16 and `int8` needs AVX512_VNNI. [docs/accuracy.md](docs/accuracy.md) has the checks (in Japanese).
 
