@@ -351,6 +351,21 @@ snake's rounding, about 1e-6):
 | v5-Small, 16 steps, same | 0.599 | 1.018 | 1.377 |
 | Peak memory, v5-Small-MF / v5-Small | 3.12 / 3.15 GiB | 2.99 / 3.03 GiB | 2.13 / 2.20 GiB |
 
+The same script on 9062993, after the fused residual units and int8's rows (Codec and The int8 products, below;
+2026-12-13, booted 07:02 UTC, steal 0%; f32's and bf16's CER carried over, their audio unchanged, and int8's that of
+the trial build with the same audio):
+
+| Run | f32 | bf16 | int8 |
+|---|---|---|---|
+| v5-Small-MF, 4 steps, 4 threads | 2.69 | 4.79 | 7.69 |
+| v5-Small, 40 steps, 4 threads | 0.361 | 0.614 | 0.984 |
+| v5-Small, 16 steps, 4 threads | 0.800 | 1.369 | 2.205 |
+| v5-Small-MF under `CPUQuota=150%`, 2 threads | 2.00 | 3.48 | 5.51 |
+| v5-Small, 40 steps, same | 0.273 | 0.466 | 0.728 |
+| v5-Small, 16 steps, same | 0.602 | 1.029 | 1.621 |
+| CER, v5-Small-MF / v5-Small | 1.74 / 1.00% | 1.82 / 1.08% | 1.24 / 0.91% |
+| Peak memory, v5-Small-MF / v5-Small | 3.12 / 3.15 GiB | 2.99 / 3.03 GiB | 1.99 / 2.01 GiB |
+
 Against the peak of the instruction each precision runs on (`bench/share.py`), the sampling's products ran at 78 to
 81% of the float32 FMA's at f32, 61 to 66% of vdpbf16ps's at bf16 and 43 to 46% of vpdpbusd's at int8, and the
 codec's at 66%, 43% and 29%: int8 pays a scale and a conversion per block of 32 inputs, its tiles keep 6 rows, and each
