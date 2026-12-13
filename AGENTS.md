@@ -158,6 +158,25 @@ Build with `cmake -B build && cmake --build build -j`.
   machine under `CPUQuota=150%` with 2 threads on 0308039 (4.38 at int8, 1.93 at f32, Precision below), Muse runs at
   0.42 to 0.45 of its speed at int8 and 0.43 at f32, where 0.1.1 ran at 0.35 and 0.40: the codec's work outside the
   products, which kept int8 from gaining on Muse, is what 0.1.2 cut most.
+- A probe by an agent on Muse (2026-12-13, AMD EPYC 9D25, booted 13:27:33, a VM other than the one above, v0.1.2's
+  checkout). Each vCPU is a core of its own to Linux (no SMT siblings), but vCPUs 0 and 1 share their L1 and L2 caches
+  (1 MiB) and all four share 32 MiB of L3. `/proc/self/cgroup` is `0::/`; `cpu.stat` has no throttling counters, so
+  the 1.5 CPUs are not a cgroup quota of the container. perf is not installed and `perf_event_paranoid` is 4, so
+  profiling stays on the development machine. `bench/peak.cpp`:
+
+  | Threads | FMA f32 | vdpbf16ps | vpdpbusd | Memory read |
+  |---|---|---|---|---|
+  | 1 | 114 GFLOPS | 203 GFLOPS | 466 G ops/s | 17.0 GB/s |
+  | 2 | 125 GFLOPS | 322 GFLOPS | 690 G ops/s | 21.2 GB/s |
+  | 4 | 173 GFLOPS | 316 GFLOPS | 606 G ops/s | 19.7 GB/s |
+
+  One thread has 0.43 of the development machine's FMA on one thread (263), about 0.4 of its vdpbf16ps and vpdpbusd on
+  one core (half of its 4-thread peaks) and 0.34 of its memory bandwidth (50 GB/s). The int8 worker spends 63% of its
+  time in the codec on Muse and 64% under `CPUQuota=150%` on the development machine (0308039: 22.03 of 34.4 s), so Muse is
+  that machine scaled down, with no stage of its own to work on. The worker at int8 on 2 threads pinned with
+  `taskset` to vCPUs 0 and 1 (sharing L2) or 0 and 2 (sharing L3 only), alternately with no pinning, 2 rounds: 75.7 to
+  77.7 s of synthesis warm, the placements within 1% of each other, so pinning gains nothing. The first, cold run took
+  89.8 s (load 6.5 s, text 4.20 s).
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
@@ -475,9 +494,8 @@ within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
 - int8's products run at 29 to 46% of vpdpbusd's peak, bf16's at 43 to 66% of vdpbf16ps's (above).
 - On mf-long the predicted length is 611 frames where the official code gives 610.
 - On Muse the codec still takes 61 to 64% of a long text's time with 0.1.2 (above), and Muse runs at 0.42 to 0.45 of
-  the development machine's speed under `CPUQuota=150%`, where one thread alone ran at about half; why the quota on
-  the development machine does not stand for Muse more closely is not found (the shared L1 and L2 caches of Muse's
-  vCPUs are a guess). perf on the development machine put the int8 products at 64% of the time, the snakes with the
+  the development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and reads memory at about 0.4 of
+  that machine's core (the probe above), so a gain there carries over. perf on the development machine put the int8 products at 64% of the time, the snakes with the
   rounding of the products' inputs at 13% and the attention at 7%; the int8 tile was fastest at its 6 rows of 4 to 8
   (the codec of mf-long 2.34 s against 2.42 to 2.62 s on 4 threads).
 - On Muse a load from disk still takes about 6 s, and the first request after it spends about 1.2 s more in the text
