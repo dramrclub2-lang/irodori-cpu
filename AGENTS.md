@@ -209,7 +209,8 @@ Build with `cmake -B build && cmake --build build -j`.
   and curl then fails with `wrong version number` (2026-12-14). Commands run as root there, so GNU tar gives unpacked
   files the archive's owner (CI's uid 1001) unless told `--no-same-owner`, and chown to it is refused under
   /home/hatch and, at times, elsewhere: install.sh's tar failed, and its mv from /tmp warned that it could not keep
-  the owner. install.sh now unpacks beside the installed versions with `--no-same-owner`, as update does.
+  the owner. install.sh now unpacks beside the installed versions with `--no-same-owner`, as update does; 0.1.3's
+  update to 0.1.4 then ran there without a warning, the signature checked (2026-12-14, booted 03:35:17).
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
