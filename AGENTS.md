@@ -228,6 +228,13 @@ Build with `cmake -B build && cmake --build build -j`.
   run, the file was only 49 to 72% in the page cache, so a warm worker read 0.1 to 259 MB again and was ready in 1.23
   to 2.46 s. A prefetch of the whole file by 16 threads took 27.8 s and gained nothing. The requests (2.36, 4.92 and
   2.36 s of speech) took 0.9 to 1.2, 2.1 to 2.3 and 0.9 to 1.0 s whatever the cache.
+- What holds the memory, asked of an agent on Muse (2026-12-14, booted 17:09:51, another VM): `/proc/meminfo` gave
+  `Balloon: 6443824 kB`, so the hypervisor's balloon held 6.1 GiB of the 7.8 GiB, and MemAvailable was 399 MiB with
+  no process but the agent's own (`hatch`, 336 MB) running; swap (1 GiB, zswap) held 96 MB. No tmpfs held more than
+  9.6 MB. The balloon gives memory back when a process asks for it (a process got 5,888 MiB, above), but the page
+  cache is what it takes, so the model file does not stay cached between runs. The file read at 180 MB/s with `dd`
+  from a dropped cache, and again at 181 MB/s after 5 idle minutes, so the 55 MB/s above came after several GB read
+  within minutes.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
@@ -619,10 +626,9 @@ within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
   rounding of the products' inputs at 13% and the attention at 7%; the int8 tile was fastest at its 6 rows of 4 to 8
   (the codec of mf-long 2.34 s against 2.42 to 2.62 s on 4 threads).
 - On Muse a load from disk takes the bytes it packs (about 1.04 GB) over the disk's speed: about 6 s in its burst and
-  13 to 21 s at its 55 MB/s after it. The first request's text stage reads the embedding rows it needs from the file,
-  each fault reading about 3 MB around its row. What holds Muse's memory, so that MemAvailable was 356 MiB and the
-  file did not stay in the page cache between runs, is not known. Why one `say` of 0.1.0 took 14 s where a worker was
-  ready in 5.2 s is not known.
+  13 to 21 s at its 55 MB/s after it, and the balloon leaves no room to keep the file cached; fewer bytes are what
+  would make it faster. The embedding rows are read alone since 14339e6, not yet measured on Muse. Why one `say` of
+  0.1.0 took 14 s where a worker was ready in 5.2 s is not known.
 
 ## Code
 
