@@ -102,7 +102,7 @@ Muse. Earlier versions of the model are not read.
   `worker-bench.py` (a worker given one request after another, summing its stages), `timed.py` (wall time, peak memory and
   steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks), `share.py` (each stage's share of them),
   `cer.py` (the CER of a worker's speech on speech-bench's sentences, heard by qwen3-asr-1.7b), `precision-runs.sh`
-  (every precision's speed, memory and CER) `load-probe.py` (the disk's read speed and a worker's load and first
+  (every precision's speed, memory and CER), `load-probe.py` (the disk's read speed and a worker's load and first
   requests from a dropped page cache, a prefetched one and a warm one) and `release-runs.py` (published releases'
   workers on the same sentences, in turn).
 
@@ -236,6 +236,20 @@ Build with `cmake -B build && cmake --build build -j`.
   cache is what it takes, so the model file does not stay cached between runs. The file read at 180 MB/s with `dd`
   from a dropped cache, and again at 181 MB/s after 5 idle minutes, so the 55 MB/s above came after several GB read
   within minutes.
+- `bench/release-runs.py` of 840d149 by an agent on Muse (2026-12-14, AMD EPYC 9D25, booted 18:20:42, `--threads 2
+  --precision int8`, v5-Small-MF's Q8_0 file, the 20 sentences (144.6 s of speech) in a voice file of 0.1.5's own
+  `say --voice none --seed 3`, 2 rounds, steal 0.5 to 0.9%): RTFx and the synthesis's seconds of each round.
+
+  | Release | RTFx | Synthesis | Sampling | Codec |
+  |---|---|---|---|---|
+  | 0.1.1 | 1.187, 1.178 | 121.8, 122.7 s | 31.12 s | 87.40 s |
+  | 0.1.2 | 1.940, 1.831 | 74.5, 79.0 s | 25.42 s | 47.53 s |
+  | 0.1.3 | 2.423, 2.363 | 59.7, 61.2 s | 21.25 s | 36.42 s |
+  | 0.1.5 | 2.344, 2.385 | 61.7, 60.6 s | 21.32 s | 36.90 s |
+
+  0.1.5 runs 2.0 times as fast as 0.1.1 on the same VM, and as 0.1.3 does, as nothing between them changed the
+  computation. One `say` of 0.1.5 with a sentence of 6.80 s of speech (its stages 3.3 s) then took 8.42, 8.46 and 6.26
+  s from the command to the WAV file, the load included.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
