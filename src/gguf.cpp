@@ -198,6 +198,16 @@ void Gguf::release() const {
     if (map_ && madvise(map_, size_, MADV_DONTNEED) != 0) throw std::runtime_error("cannot release the pages of " + path_);
 }
 
+void Gguf::read_rows_only(const Tensor & t) const {
+    // A fault otherwise reads around its page: on Muse's btrfs, whose readahead is 4 MiB, a request's text stage read
+    // 115 MB for the embedding rows of one sentence, 816 bytes each, and took 2.17 s at the disk's 55 MB/s
+    // (2026-12-14).
+    const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
+    const uintptr_t begin = (uintptr_t) t.data & ~(page - 1);
+    const uintptr_t end = ((uintptr_t) t.data + t.bytes + page - 1) & ~(page - 1);
+    if (madvise((void *) begin, end - begin, MADV_RANDOM) != 0) throw std::runtime_error("cannot advise the pages of " + t.name);
+}
+
 const Tensor & Gguf::tensor(const std::string & name) const {
     const auto it = tensors_.find(name);
     if (it == tensors_.end()) throw std::runtime_error(path_ + " has no tensor " + name);

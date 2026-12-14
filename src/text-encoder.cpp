@@ -121,6 +121,7 @@ TextEncoder::TextEncoder(const Gguf & model, const Kernels & kernels)
         if ((embd.type != DType::F16 && embd.type != DType::Q8_0) || embd.ne.size() != 2 || embd.ne[0] != hidden_) {
             throw std::runtime_error(backbone + "embd is not F16 or Q8_0 [hidden, vocabulary]");
         }
+        m_.read_rows_only(embd);
         const Tensor & proj = m_.tensor(p + "proj.weight");
         if (proj.ne.size() != 2 || proj.ne[1] != dim_) throw std::runtime_error(p + "proj does not give irodori-tts.text.dim channels");
     }

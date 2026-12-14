@@ -57,6 +57,9 @@ public:
      */
     void release() const;
 
+    /** Has a fault in the tensor read only its own pages from the file, for a tensor read a few rows at a time. */
+    void read_rows_only(const Tensor & t) const;
+
     const std::map<std::string, Tensor> & tensors() const { return tensors_; }
     const std::map<std::string, Value> & values() const { return values_; }
 
