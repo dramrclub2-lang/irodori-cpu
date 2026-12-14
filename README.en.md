@@ -87,7 +87,7 @@ You can also ask for these. Start each request with this repository's URL.
 
 Do not imitate another person's voice without their consent.
 
-Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 2.4 seconds of speech a second on 20 sentences, about 150 s of speech (0.1.5, v5-Small-MF, `int8`, 2 threads). A VM with another CPU may run about half as fast.
+Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 2.9 seconds of speech a second on 20 sentences, about 150 s of speech (0.1.7, v5-Small-MF, `int8`, 2 threads). A VM with another CPU may run about half as fast.
 
 ## Models
 

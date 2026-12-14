@@ -264,6 +264,13 @@ Build with `cmake -B build && cmake --build build -j`.
   intrinsic, GCC 11 built as CI does ran at 8.76 at int8 (0.1.5's release 7.25) and 2.82 at f32 (2.63), the audio the
   same byte for byte. Neither SMT siblings (`taskset -c 0,2`: 0.1.5 at 4.09, 0.1.6's own build at 4.83) nor the page
   cache dropped every 0.5 s (no change) slowed 0.1.6 more than 0.1.5.
+- `bench/release-runs.py` of v0.1.7 by an agent on Muse (2026-12-15, AMD EPYC 9D25, booted 04:41:38, `--threads 2
+  --precision int8`, 142.5 s of speech, 2 rounds, steal under 0.7%, MemAvailable 1,689 MiB, Balloon 4.8 GiB): 0.1.5 at
+  RTFx 2.392 and 2.391, 0.1.7 at 2.900 and 2.841, 1.20 times as fast (sampling 20.65 to 15.73 s, codec 35.97 to 31.56
+  s), the peak memory 1,949 to 2,029 MiB against 1,384. One `say` of 0.1.7 (2.16 s of speech) took 5.56, 1.58 and 1.57
+  s, where 0.1.6's had taken about 2.6 s warm. Its first `update`, a few minutes after 0.1.7 was published, said 0.1.6
+  was the latest release while github.com's releases/latest already pointed at 0.1.7; run again minutes later, it
+  installed 0.1.7, the signature checked.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
@@ -717,8 +724,9 @@ changes their commits name (ba113c8 to 95bc220, then 32c26e6). On the developmen
 - On mf-long the predicted length is 611 frames where the official code gives 610.
 - On Muse the codec took 61 to 64% of a long text's time with 0.1.2 (above), and Muse runs at 0.42 to 0.45 of the
   development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and reads memory at about 0.4 of that
-  machine's core (the probe above), so a gain there carries over. The merged build is not yet measured on Muse. Its
-  products run near vpdpbusd's peak, so what is left is less work: fewer steps, or a smaller codec.
+  machine's core (the probe above), so a gain there carries over. 0.1.7 ran 1.20 times as fast as 0.1.5 there (above),
+  as on the development machine. Its products run near vpdpbusd's peak, so what is left is less work: fewer steps, or a
+  smaller codec.
 - On Muse a load from disk takes the bytes it packs (about 1.04 GB) over the disk's speed: about 6 s in its burst and
   13 to 21 s at its 55 MB/s after it, and the balloon leaves no room to keep the file cached; fewer bytes are what
   would make it faster. The embedding rows are read alone since 14339e6, not yet measured on Muse. Why one `say` of
