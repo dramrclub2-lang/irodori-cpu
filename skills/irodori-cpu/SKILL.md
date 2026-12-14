@@ -6,7 +6,7 @@ description: Speak Japanese text aloud with irodori-cpu, which runs Irodori-TTS 
 # Speaking with irodori-cpu
 
 irodori-cpu turns Japanese text into a WAVE file, in the voice of a recording, a voice made from words, or a voice the
-model picks. It runs on the CPU alone and needs about 3 GiB of memory; run one irodori-cpu process at a time.
+model picks. It runs on the CPU alone and needs about 2 GiB of memory; run one irodori-cpu process at a time.
 
 The user says what to read and, perhaps, in which voice. Everything else is yours: they need not name files, models or
 options. The paths below are Muse's, where only `/home/hatch` survives a replaced VM; elsewhere put `$HOME` in place of

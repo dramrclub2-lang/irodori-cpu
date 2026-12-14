@@ -104,7 +104,8 @@ Muse. Earlier versions of the model are not read.
   `worker-bench.py` (a worker given one request after another, summing its stages), `timed.py` (wall time, peak memory and
   steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks), `share.py` (each stage's share of them),
   `cer.py` (the CER of a worker's speech on speech-bench's sentences, heard by qwen3-asr-1.7b), `precision-runs.sh`
-  (every precision's speed, memory and CER), `load-probe.py` (the disk's read speed and a worker's load and first
+  (every precision's speed, memory and CER, at length), `readme-numbers.py` (the README's table in minutes: v5-Small's
+  40 and 16 steps computed from a run of 8, the CER only when asked), `load-probe.py` (the disk's read speed and a worker's load and first
   requests from a dropped page cache, a prefetched one and a warm one), `release-runs.py` (published releases'
   workers on the same sentences, in turn), `stage-profile.cpp` (each operation's and shape's time in a warm DiT step
   or decoder pass) and `attention.cpp` (the DiT's attention alone).
@@ -442,6 +443,22 @@ the trial build with the same audio):
 | CER, v5-Small-MF / v5-Small | 1.74 / 1.00% | 1.82 / 1.08% | 1.24 / 0.91% |
 | Peak memory, v5-Small-MF / v5-Small | 3.12 / 3.15 GiB | 2.99 / 3.03 GiB | 1.99 / 2.01 GiB |
 
+0.1.6's table, on 955ab85 (2026-12-15, steal 0%): f32 on one c4d-highcpu-4 in asia-northeast1-b (booted 2026-12-14
+18:22 UTC) through `bench/precision-runs.sh`, bf16 and int8 on another in us-central1-a (booted 18:29 UTC) through the
+same rows, each run once; the CER on two more, the audio of #7 and #9 having moved:
+
+| Run | f32 | bf16 | int8 |
+|---|---|---|---|
+| v5-Small-MF, 4 steps, 4 threads | 2.855 | 5.322 | 9.336 |
+| v5-Small, 40 steps, 4 threads | 0.397 | 0.723 | 1.323 |
+| v5-Small, 16 steps, 4 threads | 0.871 | 1.598 | 2.882 |
+| v5-Small-MF under `CPUQuota=150%`, 2 threads | 2.128 | 3.937 | 6.408 |
+| CER, v5-Small-MF / v5-Small | 1.66 / 1.00% | 1.66 / 1.00% | 1.33 / 1.00% |
+| Peak memory, v5-Small-MF | 2,067 MiB | 2,068 MiB | 1,386 MiB |
+
+`bench/readme-numbers.py` on the second machine right after gave int8 9.328, 1.309 and 2.870 (40 and 16 steps computed
+from 8) and 6.670 under the quota, bf16 5.299, 0.721, 1.590 and 3.934.
+
 Against the peak of the instruction each precision runs on (`bench/share.py`), the sampling's products ran at 78 to
 81% of the float32 FMA's at f32, 61 to 66% of vdpbf16ps's at bf16 and 43 to 46% of vpdpbusd's at int8, and the
 codec's at 66%, 43% and 29%: int8 pays a scale and a conversion per block of 32 inputs, its tiles keep 6 rows, and each
@@ -655,7 +672,8 @@ changes their commits name (ba113c8 to 95bc220, then 32c26e6). On the developmen
   0.1.5 already; the bounds were changed (cebbd58).
 - `bench/cer.py` with 6 seeds (120 takes, 3,618 characters), v5-Small-MF at int8: 1.80% on 0.1.5 and 2.07% merged.
   10 of the 75 errors are one take, which said 移動がスムーズです for 移動が少なくて済みます; the rest is within a
-  character of 0.1.5's.
+  character of 0.1.5's. Seeds 7 to 12 gave 1.63% on both builds, so over 12 seeds (240 takes) 0.1.5 had 1.71% and
+  the merged build 1.85%.
 - Run alternately, 3 rounds each, the 20 sentences (152.0 s of speech), v5-Small-MF's Q8_0 file at int8 under
   `CPUQuota=150%` with 2 threads, steal 0%. The rounds of each build were within 0.2%.
 

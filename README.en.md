@@ -25,35 +25,33 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
-irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), a Japanese speech synthesis model, on computers without a GPU. It speaks in the voice of a reference recording, or in a voice and a way of speaking described in words.
+irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), a Japanese speech synthesis model, on computers without a GPU. It speaks in the voice of a recorded person, or in a voice and a way of speaking described in words.
 
-- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 2.7 seconds of speech a second, about 7 times speech.cpp on the CPU. With `--precision int8` it makes 7.7.
+- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 2.9 seconds of speech a second, about 8 times as fast as speech.cpp on the CPU. With `--precision int8` it makes 9.3.
 - **One binary.** No Python and no CUDA. A model is fetched the first time it is used.
-- **Used as speech.cpp's worker is.** It speaks the JSON Lines of `speech worker` and shares its voice files.
+- **A stand-in for speech.cpp's worker.** It speaks the JSON Lines of `speech worker`, and shares its model files and voice files.
 - **Checked against the official code.** Every stage, from the text's normalization to the audio, is compared with the official implementation.
 
-It does not continue preceding speech, and it does not stream. One request makes up to 60 s of speech; the skill's `read-aloud.py` reads a long text a sentence at a time into one file.
+One request makes up to 60 s of speech. The skill's `read-aloud.py` reads a long text a sentence at a time into one file. It does not continue preceding speech, and it does not stream.
 
 > To an agent: given this repository and asked to read text aloud or make a voice, read [skills/irodori-cpu/SKILL.md](skills/irodori-cpu/SKILL.md) and follow it.
 
 ## Install
 
-On x86-64 Linux (glibc 2.34 or later), run:
+On x86-64 Linux (glibc 2.34 or later), this installs it as `~/.local/bin/irodori-cpu`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh | sh
 ```
 
-It is then run as `~/.local/bin/irodori-cpu`. Running the line again updates it to the latest release. It runs on a CPU without AVX-512 too, several times slower.
+When a new release is out, `irodori-cpu update` installs it. Releases are signed, and `update` checks the signature before it replaces anything; when it does not hold, it stops and changes nothing. install.sh checks the same signature when the system has ssh-keygen. The keys' fingerprints are `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` and `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI`. From 0.1.3 or earlier, run `update` once; the updates after it check the signature.
 
-Releases are signed. `irodori-cpu update` checks the signature before it replaces the installed version, and stops without changing anything when it does not hold. install.sh checks the same signature when the system has ssh-keygen. If you run 0.1.3 or earlier, run `irodori-cpu update` once; the updates after it check the signature. The keys' fingerprints are `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` and `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI`.
-
-To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
+It runs on a CPU without AVX-512 too, several times slower. To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
 
 ## Quick start
 
 ```sh
-# Fetch the model (about 1.7 GB; say and the others fetch it too when it is missing)
+# Fetch the model (about 1.7 GB; say and the others fetch it too when given its name and it is missing)
 irodori-cpu pull irodori-tts-v5-mf
 
 # Make a voice file from a reference recording
@@ -79,29 +77,31 @@ Give Muse's agent this repository's URL and what you want:
 Speak 「今日はいい天気ですね。」 with https://github.com/nyosegawa/irodori-cpu.
 ```
 
-The agent installs irodori-cpu, speaks the text and gives you the file. The speech and voices it makes stay in `/home/hatch/irodori/`, so a replaced VM does not lose them. Ask the same way the next time.
+The agent installs irodori-cpu, speaks the text and gives you the file. The speech and voices it makes are kept in `/home/hatch/irodori/`, so a replaced VM does not lose them.
 
-You can also ask:
+You can also ask for these. Start each request with this repository's URL.
 
-- **Speak in your own voice.** Attach a WAVE recording of one person speaking for a few seconds to a few tens of seconds, and ask "With https://github.com/nyosegawa/irodori-cpu, keep the voice of this recording as 'my voice'"; then "With https://github.com/nyosegawa/irodori-cpu, read this in 'my voice'".
-- **Make a voice from words.** Ask "With https://github.com/nyosegawa/irodori-cpu, make a calm, low male voice". The agent makes five candidates; listen and choose one. Making them takes a few minutes.
-- **Read a long text.** Attach the text and ask "With https://github.com/nyosegawa/irodori-cpu, read this aloud".
+- **Speak in your own voice.** Attach a WAVE recording of one person speaking for a few seconds to a few tens of seconds, and ask "keep the voice of this recording as 'my voice'". After that, ask "read this in 'my voice'".
+- **Make a voice from words.** Ask "make a calm, low male voice", and the agent makes five candidates; listen and choose one. Making them takes a few minutes.
+- **Read a long text.** Attach the text and ask "read this aloud".
 
-A person's voice cannot be imitated without their consent.
+Do not imitate another person's voice without their consent.
 
-Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 2.2 to 2.5 seconds of speech a second on 20 sentences, about 150 s of speech (v5-Small-MF, int8, 2 threads). Some VMs have another CPU and run about half as fast.
+Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 2.4 seconds of speech a second on 20 sentences, about 150 s of speech (0.1.5, v5-Small-MF, `int8`, 2 threads). A VM with another CPU may run about half as fast.
 
 ## Models
 
-| Name | Model | Default steps | Reference | `none` | Voice caption | Instructions | Tags | File (q8_0 / f16) |
-|---|---|---|---|---|---|---|---|---|
-| `irodori-tts-v5-mf` | [Aratako/Irodori-TTS-v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) | 4 | ✓ | ✓ | no | ✓ | ✓ | 1.65 / 2.73 GB |
-| `irodori-tts-v5` | [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) | 40 (guided) | ✓ | ✓ | ✓ | ✓ | ✓ | 1.66 / 2.75 GB |
+| Name | Model | Default steps | Voice caption | File (q8_0 / f16) |
+|---|---|---|---|---|
+| `irodori-tts-v5-mf` | [Aratako/Irodori-TTS-v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) | 4 | no | 1.65 / 2.73 GB |
+| `irodori-tts-v5` | [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) | 40 (guided) | yes | 1.66 / 2.75 GB |
 
-- For speed, use v5-Small-MF. For voice captions, or to tune the steps and the guidance, use v5-Small.
+Both take a reference's voice, `--voice none` (the model chooses the voice), instructions on the way of speaking (`--instructions`) and v5's tags.
+
+- Use the faster v5-Small-MF unless you need more. Use v5-Small to make a voice from a voice caption, or to tune the steps and the guidance.
+- To use a voice made with v5-Small on MF, make a voice file from speech v5-Small made in it.
 - A name alone uses the Q8_0 file; `:f16`, as in `irodori-tts-v5-mf:f16`, uses the F16 one.
 - The model files are kept in speech.cpp's folder, so speech.cpp can share them.
-- v5-Small-MF does not take voice captions. To use a voice described in words with MF, make a voice file from speech v5-Small made.
 
 ## Commands
 
@@ -117,20 +117,20 @@ Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with
 
 ## Accuracy and speed
 
-`--precision` chooses the precision of the DiT's and the codec's matrix products. `f32`, the default, is the closest to the official implementation. `bf16` and `int8` are faster, and give another take of the same sentence.
+`--precision` chooses the precision of the DiT's and the codec's matrix products. `f32`, the default, gives the speech closest to the official implementation. `bf16` and `int8` are faster, and give what sounds like another take of the same sentence, as easy to make out. `bf16` needs AVX512_BF16 and `int8` needs AVX512_VNNI.
 
-Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences (about 150 s of speech): the speed, the memory and the CER of `int8` on 2026-12-13, the CER of `f32` and `bf16` on 2026-12-11. The numbers are seconds of speech made a second (RTFx).
+Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences, about 150 s of speech (2026-12-15). Speed is given as seconds of speech made a second (RTFx).
 
 | | `f32` | `bf16` | `int8` |
 |---|---|---|---|
-| v5-Small-MF, 4 steps, 4 threads | 2.69 | 4.79 | 7.69 |
-| v5-Small, 40 steps, 4 threads | 0.361 | 0.614 | 0.984 |
-| v5-Small, 16 steps, 4 threads | 0.800 | 1.369 | 2.205 |
-| v5-Small-MF, capped at 1.5 CPUs, 2 threads | 2.00 | 3.48 | 5.51 |
-| CER heard by qwen3-asr-1.7b, MF / v5-Small | 1.74% / 1.00% | 1.82% / 1.08% | 1.24% / 0.91% |
-| Peak memory, MF | 3.1 GiB | 3.0 GiB | 2.0 GiB |
+| v5-Small-MF, 4 steps, 4 threads | 2.86 | 5.32 | 9.34 |
+| v5-Small, 40 steps, 4 threads | 0.397 | 0.723 | 1.32 |
+| v5-Small, 16 steps, 4 threads | 0.871 | 1.60 | 2.88 |
+| v5-Small-MF, capped at 1.5 CPUs, 2 threads | 2.13 | 3.94 | 6.41 |
+| CER heard by qwen3-asr-1.7b, MF / v5-Small | 1.66% / 1.00% | 1.66% / 1.00% | 1.33% / 1.00% |
+| Peak memory, MF | 2.0 GiB | 2.0 GiB | 1.4 GiB |
 
-speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v5-Small at 40 steps. `bf16` needs AVX512_BF16 and `int8` needs AVX512_VNNI. [docs/accuracy.md](docs/accuracy.md) has the checks (in Japanese).
+speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v5-Small at 40 steps. [docs/accuracy.md](docs/accuracy.md) has the checks against the official implementation (in Japanese).
 
 ## Documentation
 
