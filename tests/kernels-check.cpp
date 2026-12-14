@@ -77,6 +77,22 @@ int main() {
             continue;
         }
         const Kernels & plain = plain_kernels();
+        if (p == Precision::F32) {
+            std::vector<float> ta(4097), tb(4097);
+            for (size_t i = 0; i < ta.size(); i++) ta[i] = tb[i] = -8.0f + 16.0f * (float) i / (float) (ta.size() - 1);
+            for (float v : {-100.0f, -20.0f, -0.500001f, -0.5f, -0.499999f, -0.0f, 0.0f, 0.499999f, 0.5f, 0.500001f, 20.0f, 100.0f}) {
+                ta.push_back(v);
+                tb.push_back(v);
+            }
+            fast.tanh(ta.data(), (int64_t) ta.size());
+            plain.tanh(tb.data(), (int64_t) tb.size());
+            const double dt = snr(ta, tb);
+            float nan = std::nanf("");
+            fast.tanh(&nan, 1);
+            const bool pass = dt >= 120 && std::isnan(nan);
+            ok = ok && pass;
+            std::printf("tanh %s SNR %.1f dB\n", pass ? "ok" : "FAILED", dt);
+        }
         for (DType type : {DType::F32, DType::F16, DType::Q8_0}) {
             // in 96 and 1280 are whole blocks; 70 is not, as the speaker encoder's 1996 is not.
             struct Shape {
@@ -84,6 +100,7 @@ int main() {
                 int64_t in, out, k, dilation, stride, t;
             };
             for (const Shape & s : {Shape{"linear", 1280, 200, 1, 1, 0, 37}, Shape{"linear", 70, 33, 1, 1, 0, 13}, Shape{"conv k7 d3", 96, 64, 7, 3, 0, 50},
+                                    Shape{"conv k7 out1", 96, 1, 7, 1, 0, 53}, Shape{"conv odd out1", 65, 1, 3, 1, 0, 19},
                                     Shape{"transposed s4", 96, 48, 8, 0, 4, 21}}) {
                 if (type == DType::Q8_0 && (s.in * s.out * s.k) % kQ8Block != 0) continue;
                 if (type == DType::Q8_0 && s.in % kQ8Block != 0) continue;
@@ -114,9 +131,7 @@ int main() {
                             pass ? "ok    " : "FAILED", std::isinf(d) ? "equal" : (std::to_string(d) + " dB").c_str());
             }
 
-            // Two units on 250 rows, which the fused units take in chunks of 96, the last one short, the second's input
-            // rounded as the first writes its sums.
-            const int64_t t = 250, c = 96;
+            const int64_t c = 96;
             const Format f = format_for(p, type, "weight");
             std::vector<Weight> ws;
             std::vector<Packed> packed(4);
@@ -141,19 +156,25 @@ int main() {
             auto bias_of = [&](int i) { return params[(size_t) (3 * i + 2)].data(); };
             const ResidualUnit units[2] = {{snake_of(0), &packed[0], bias_of(0), 3, snake_of(1), &packed[1], bias_of(1)},
                                            {snake_of(2), &packed[2], bias_of(2), 9, snake_of(3), &packed[3], bias_of(3)}};
-            std::vector<float> x((size_t) (t * c));
-            for (float & v : x) v = unit(g);
-            std::vector<float> fused = x, parts = x, work(x.size()), h(x.size()), y(x.size());
-            fast.residual_units(fused.data(), t, units, 2, work.data());
-            for (const ResidualUnit & u : units) {
-                fast.snake_conv1d(parts.data(), t, u.snake1, work.data(), *u.conv1, u.bias1, u.dilation, h.data());
-                fast.snake_conv1d(h.data(), t, u.snake2, h.data(), *u.conv2, u.bias2, 1, y.data());
-                for (size_t i = 0; i < parts.size(); i++) parts[i] += y[i];
+            // The last chunk of 96 may have just one row. Its dilated taps still reach into the previous chunk.
+            for (int t : {250, 193, 7}) {
+                std::vector<float> x((size_t) (t * c));
+                for (float & v : x) v = unit(g);
+                std::vector<float> parts = x, work(x.size()), h(x.size()), y(x.size());
+                for (int count : {1, 2}) {
+                    const ResidualUnit & u = units[count - 1];
+                    fast.snake_conv1d(parts.data(), t, u.snake1, work.data(), *u.conv1, u.bias1, u.dilation, h.data());
+                    fast.snake_conv1d(h.data(), t, u.snake2, h.data(), *u.conv2, u.bias2, 1, y.data());
+                    for (size_t i = 0; i < parts.size(); i++) parts[i] += y[i];
+                    std::vector<float> fused = x;
+                    const float * result = fast.residual_units(fused.data(), t, units, count, work.data());
+                    const bool same = std::equal(parts.begin(), parts.end(), result);
+                    ok = ok && same;
+                    std::printf("%-5s from %-4s %d residual unit%s, %3d rows %s\n", precision_name(p),
+                                type == DType::F32 ? "F32" : type == DType::F16 ? "F16" : "Q8_0", count, count == 1 ? "" : "s", t,
+                                same ? "ok     equal to their parts" : "FAILED not equal to their parts");
+                }
             }
-            const bool same = fused == parts;
-            ok = ok && same;
-            std::printf("%-5s from %-4s %-14s %s\n", precision_name(p), type == DType::F32 ? "F32" : type == DType::F16 ? "F16" : "Q8_0", "residual units",
-                        same ? "ok     equal to their parts" : "FAILED not equal to their parts");
         }
     }
     std::printf(ok ? "ok\n" : "FAILED\n");

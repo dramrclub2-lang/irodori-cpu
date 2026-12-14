@@ -151,7 +151,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
             count_macs((double) t * (conv1.in * conv1.out * conv1.k + conv2.in * conv2.out * conv2.k));
             units[j] = {snake(res + ".snake1"), &conv1.w, conv1.bias, dilation, snake(res + ".snake2"), &conv2.w, conv2.bias};
         }
-        k_.residual_units(x, t, units, kResidualUnits, a);
+        if (k_.residual_units(x, t, units, kResidualUnits, a) == a) std::swap(x, a);
         report(("codec_block" + std::to_string(b)).c_str(), x, c);
     }
 
@@ -160,7 +160,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     if (prefix_blocks == rates_.size()) {
         std::vector<float> samples((size_t) t);
         snake_run(snake("codec.dec.out_snake"), out, x, x, samples.data());
-        for (float & s : samples) s = std::tanh(s);
+        k_.tanh(samples.data(), t);
         return samples;
     }
 
@@ -250,13 +250,13 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
             cur_c = sb.up->out;
 
             float * other = dst == ca ? cb : ca;
-            k_.residual_units(dst, cur_hi - cur_lo, sb.units, kResidualUnits, other);
+            float * res_out = k_.residual_units(dst, cur_hi - cur_lo, sb.units, kResidualUnits, other);
             // Trim to the exact halo needed by the next block (or conv_out) to eliminate unnecessary halo work.
             const int64_t next_halo = halo_in_[prefix_blocks + i + 1];
             const int64_t next_lo = std::max<int64_t>(0, want_lo - next_halo);
             const int64_t next_hi = std::min<int64_t>(full_T, want_hi + next_halo);
-            cur_ptr = dst + (next_lo - cur_lo) * cur_c;
-            active_buf = dst;
+            cur_ptr = res_out + (next_lo - cur_lo) * cur_c;
+            active_buf = res_out;
             cur_lo = next_lo;
             cur_hi = next_hi;
         }
@@ -266,7 +266,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         const int64_t out_n = want_hi - want_lo;
         float * dst_samples = samples.data() + want_lo;
         std::memcpy(dst_samples, out_buf + (want_lo - cur_lo), (size_t) out_n * sizeof(float));
-        for (int64_t i = 0; i < out_n; i++) dst_samples[i] = std::tanh(dst_samples[i]);
+        k_.tanh(dst_samples, out_n);
     });
     return samples;
 }
