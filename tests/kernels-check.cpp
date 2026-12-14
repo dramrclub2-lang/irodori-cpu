@@ -2,14 +2,16 @@
 // random weights and inputs through a linear layer, a dilated convolution and a transposed one. int8 must agree to the
 // bit, since both add the same integer sums in the same order; float32, half and BF16 only to their summation order's
 // rounding, since the plain kernels sum in another order. The codec's residual units, which the fastest kernels fuse,
-// must give their parts' values to the bit in the same set.
+// must give their parts' values to the bit in the same set. Attention runs in float32 at every precision.
 //
 // usage: kernels-check
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "kernels.h"
@@ -109,6 +111,57 @@ bool check_dit_ops(const Kernels & fast, const Kernels & plain) {
     std::printf("dit ops %s\n", ok ? "ok" : "FAILED");
     return ok;
 }
+
+bool check_attention(const Kernels & fast, const Kernels & plain) {
+    std::mt19937 g(11);
+    std::normal_distribution<float> unit(0.0f, 1.0f);
+    constexpr int64_t heads = 3;
+    bool ok = true;
+    for (int64_t dim = 16; dim <= 128; dim += 16) {
+        const int64_t width = heads * dim;
+        double worst = INFINITY;
+        // Shrinking the final block must not let the previous call's keys into the softmax.
+        for (auto [nq, nk] : {std::pair{24, 64}, {13, 33}, {12, 32}, {7, 17}, {5, 15}, {1, 1}}) {
+            std::vector<float> q(nq * width), k(nk * width), v(nk * width), y(q.size()), ref(q.size());
+            for (auto * a : {&q, &k, &v}) {
+                for (float & x : *a) x = unit(g);
+            }
+            const float scale = 1.0f / std::sqrt((float) dim);
+            const KvSegment seg{k.data(), v.data(), nk, 1.0f};
+            fast.attention(q.data(), nq, &seg, 1, heads, dim, scale, y.data());
+            plain.attention(q.data(), nq, &seg, 1, heads, dim, scale, ref.data());
+            const double d = snr(y, ref);
+            if (!(d >= 100)) {
+                std::printf("attention dim %lld, %d queries, %d keys FAILED SNR %.1f dB\n", (long long) dim, nq, nk, d);
+                ok = false;
+            }
+            worst = std::min(worst, d);
+        }
+        // Multi-segment attention with unaligned segment boundaries and non-unit speaker scaling.
+        {
+            const int64_t nq = 19, l0 = 7, l1 = 23, l2 = 19;
+            std::vector<float> q(nq * width), k0(l0 * width), v0(l0 * width), k1(l1 * width), v1(l1 * width),
+                k2(l2 * width), v2(l2 * width), y(q.size()), ref(q.size());
+            for (auto * a : {&q, &k0, &v0, &k1, &v1, &k2, &v2}) {
+                for (float & x : *a) x = unit(g);
+            }
+            const KvSegment segs[3] = {{k0.data(), v0.data(), l0, 1.0f}, {k1.data(), v1.data(), l1, 0.75f},
+                                       {k2.data(), v2.data(), l2, 1.0f}};
+            const float scale = 1.0f / std::sqrt((float) dim);
+            fast.attention(q.data(), nq, segs, 3, heads, dim, scale, y.data());
+            plain.attention(q.data(), nq, segs, 3, heads, dim, scale, ref.data());
+            const double d = snr(y, ref);
+            if (!(d >= 100)) {
+                std::printf("attention segments dim %lld FAILED SNR %.1f dB\n", (long long) dim, d);
+                ok = false;
+            }
+            worst = std::min(worst, d);
+        }
+        std::printf("attention dim %lld minimum SNR %.1f dB\n", (long long) dim, worst);
+    }
+    return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -146,15 +199,18 @@ int main() {
             std::printf("tanh %s SNR %.1f dB\n", pass ? "ok" : "FAILED", dt);
         }
         if (p == Precision::F32) ok = check_dit_ops(fast, plain) && ok;
+        if (p == Precision::F32) ok = check_attention(fast, plain) && ok;
         for (DType type : {DType::F32, DType::F16, DType::Q8_0}) {
-            // in 96 and 1280 are whole blocks; 70 is not, as the speaker encoder's 1996 is not. out 80 leaves int8's last
-            // tile of 48 channels 32, which it takes with two vectors.
+            // in 96 and 1280 are whole blocks; 70 is not, as the speaker encoder's 1996 is not. 65 leaves an unpaired BF16
+            // value, and 33 channels a single one in the last panel. out 80 leaves int8's last tile of 48 channels 32,
+            // which it takes with two vectors.
             struct Shape {
                 const char * name;
                 int64_t in, out, k, dilation, stride, t;
             };
             for (const Shape & s : {Shape{"linear", 1280, 200, 1, 1, 0, 37}, Shape{"linear", 70, 33, 1, 1, 0, 13},
-                                    Shape{"linear", 96, 80, 1, 1, 0, 29}, Shape{"conv k7 d3", 96, 64, 7, 3, 0, 50},
+                                    Shape{"linear", 96, 80, 1, 1, 0, 29}, Shape{"linear odd", 65, 33, 1, 1, 0, 11},
+                                    Shape{"conv k7 d3", 96, 64, 7, 3, 0, 50},
                                     Shape{"conv k7 out1", 96, 1, 7, 1, 0, 53}, Shape{"conv odd out1", 65, 1, 3, 1, 0, 19},
                                     Shape{"transposed s4", 96, 48, 8, 0, 4, 21}}) {
                 if (type == DType::Q8_0 && (s.in * s.out * s.k) % kQ8Block != 0) continue;

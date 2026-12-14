@@ -201,7 +201,6 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
     std::vector<float> x = linears_.apply("dit.in_proj.weight", x_in, s);
     x.resize((size_t) (rows_all * dim_));
     for (int64_t b = 1; b < nb; b++) std::copy_n(x.begin(), s * dim_, x.begin() + b * s * dim_);
-    std::vector<float> keys, values;
     auto & y = buf_y_, & h = buf_h_, & q = buf_q_, & k = buf_k_, & v = buf_v_, & g = buf_g_, & a = buf_a_, & u = buf_u_;
     y.resize(x.size());
     auto apply = [&](const std::string & name, const std::vector<float> & in, std::vector<float> & out) {
@@ -218,22 +217,19 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
         k_.qk_norm_rope(q.data(), k.data(), rows_all, s, heads_, half, head_dim, eps_, q_norm, k_norm, rope_.data());
         const bool scaling = i < scale.layers && scale.factor != 1;
         for (int64_t br = 0; br < nb; br++) {
-            keys.assign(k.begin() + br * s * dim_, k.begin() + (br + 1) * s * dim_);
-            values.assign(v.begin() + br * s * dim_, v.begin() + (br + 1) * s * dim_);
+            const size_t start = (size_t) (br * s * dim_);
+            KvSegment segs[1 + Prepared::Sections];
+            int n_segs = 0;
+            segs[n_segs++] = {k.data() + start, v.data() + start, s, 1.0f};
+            int64_t tokens = s;
             for (int section : sections[(size_t) br]) {
-                const size_t from = keys.size();
-                keys.insert(keys.end(), pb.k[section].begin(), pb.k[section].end());
-                values.insert(values.end(), pb.v[section].begin(), pb.v[section].end());
-                if (scaling && (section == Prepared::Speaker || section == Prepared::SpeakerNoise)) {
-                    for (size_t e = from; e < keys.size(); e++) {
-                        keys[e] *= scale.factor;
-                        values[e] *= scale.factor;
-                    }
-                }
+                const int64_t len = p.tokens[section];
+                const float sf = scaling && (section == Prepared::Speaker || section == Prepared::SpeakerNoise) ? scale.factor : 1.0f;
+                segs[n_segs++] = {pb.k[section].data(), pb.v[section].data(), len, sf};
+                tokens += len;
             }
-            count_macs(2.0 * s * (double) keys.size());
-            k_.attention(&q[(size_t) (br * s * dim_)], s, keys.data(), values.data(), (int64_t) keys.size() / dim_, heads_, head_dim,
-                         attention_scale, &y[(size_t) (br * s * dim_)]);
+            count_macs(2.0 * s * tokens * dim_);
+            k_.attention(q.data() + start, s, segs, n_segs, heads_, head_dim, attention_scale, y.data() + start);
         }
         k_.sigmoid_gate(y.data(), g.data(), (int64_t) y.size());
         apply(b + "attn_o", y, q);
