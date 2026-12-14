@@ -259,7 +259,9 @@ Build with `cmake -B build && cmake --build build -j`.
 
 ### The development machine
 
-A GCP `c4d-highcpu-4` (AMD EPYC 9B45, Zen 5, 2 cores with SMT, 6.9 GB). Stop it when it is not in use.
+A GCP `c4d-highcpu-4` (AMD EPYC 9B45, Zen 5, 2 cores with SMT, 6.9 GB). Stop it when it is not in use. CPUs 0 and 2
+are the SMT threads of one core and 1 and 3 of the other (`lscpu -e`), so a run pinned to two cores uses `taskset -c
+0,1`; pinned to 0 and 2, two threads of the decoder ran its products at half the speed a thread gets alone.
 
 ## Measuring
 
@@ -672,6 +674,13 @@ changes their commits name (ba113c8 to 95bc220, then 32c26e6). On the developmen
   it is (the FFN's gate and up at 1,237 where the others ran at 1,834), so shares are taken without the quota. The
   decoder's blk.0 and blk.1, which run on whole layers, take 26% of its time at 1,380 to 1,400 G operations a second
   on 2 threads, more than the chunked blocks after them, so chunking them too has little to gain.
+- The same profiler on one core (`taskset -c 0`, 1 thread, 2026-12-15), where nothing shares the core: the decoder's
+  products ran at 900 to 965 G operations a second in the residual units of 384 and 768 channels and the up
+  convolutions, as the DiT's do, and its residual units of 192 and 96 channels at 816 and 657 G operations a second
+  over the whole unit. perf put 84% of the decoder's time in the int8 tiles, 99% of it in their inner loop, and 15% in
+  the snakes, the rounding of the products' inputs and the residual sums, which the narrow units have 2 to 8 times as
+  much of for each multiply-add. The tiles' panels aligned to 64 bytes ran at the same speed. So the products run near
+  the peak everywhere, and what a narrow unit loses is its element-wise work.
 
 ### Open questions
 
