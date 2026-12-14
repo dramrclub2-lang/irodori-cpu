@@ -39,12 +39,39 @@ const Linears::Layer & Linears::get(const std::string & weight) const {
 }
 
 std::vector<float> Linears::apply(const std::string & weight, const std::vector<float> & x, int64_t rows) const {
+    std::vector<float> y;
+    apply_into(weight, x, rows, y);
+    return y;
+}
+
+void Linears::apply_into(const std::string & weight, const std::vector<float> & x, int64_t rows, std::vector<float> & y) const {
     const Layer & l = get(weight);
     if ((int64_t) x.size() != rows * l.in) throw std::logic_error(weight + " was given input of another width");
-    std::vector<float> y((size_t) (rows * l.out));
+    y.resize((size_t) (rows * l.out));
     count_macs((double) rows * l.in * l.out);
     k_.conv1d(x.data(), rows, l.w, l.bias.data(), 1, y.data());
-    return y;
+}
+
+void Linears::apply_group(const std::vector<float> & x, int64_t rows,
+                          std::initializer_list<std::pair<std::string, std::vector<float> *>> targets,
+                          const RmsModulate * mod, std::vector<float> * work) const {
+    if (targets.size() == 0) return;
+    std::vector<LinearOut> outs;
+    outs.reserve(targets.size());
+    for (const auto & [weight, y] : targets) {
+        const Layer & l = get(weight);
+        if ((int64_t) x.size() != rows * l.in) throw std::logic_error(weight + " was given input of another width");
+        y->resize((size_t) (rows * l.out));
+        count_macs((double) rows * l.in * l.out);
+        outs.push_back({&l.w, l.bias.data(), y->data()});
+    }
+    float * work_ptr = nullptr;
+    // A layer that does not round its input takes the modulated rows from work, at any precision.
+    if (mod && work) {
+        work->resize(x.size());
+        work_ptr = work->data();
+    }
+    k_.linear_group(x.data(), rows, outs.data(), (int) outs.size(), mod, work_ptr);
 }
 
 }  // namespace irodori

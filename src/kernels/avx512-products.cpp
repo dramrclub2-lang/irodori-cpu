@@ -112,14 +112,21 @@ struct Input {
         }
     }
 
-    Input(const Packed & w, const float * x_in, int64_t t, const Snake * pre = nullptr) : x(x_in) {
+    Input(const Packed & w, const float * x_in, int64_t t, const Snake * pre = nullptr, const RmsModulate * mod = nullptr)
+        : x(x_in) {
         if (!rounds_input(w)) return;
         *this = Input(w, t, 0);
         const int64_t in = w.in;
-        parallel_for((t + kChunk - 1) / kChunk, [&](int64_t c) {
-            float * tmp = (pre && w.format == Format::Int8) ? t_pre_row.get(in) : nullptr;
-            for (int64_t r = c * kChunk; r < std::min(t, (c + 1) * kChunk); r++) {
-                if (pre) {
+        // Rows in chunks of up to 96, at least four for each thread, so that a DiT of 54 to 240 frames keeps every
+        // thread busy.
+        const int64_t chunk = std::max<int64_t>(1, std::min<int64_t>(kChunk, (t + 4 * threads() - 1) / (4 * threads())));
+        parallel_for((t + chunk - 1) / chunk, [&](int64_t c) {
+            float * tmp = ((pre || mod) && w.format == Format::Int8) ? t_pre_row.get(in) : nullptr;
+            for (int64_t r = c * chunk; r < std::min(t, (c + 1) * chunk); r++) {
+                if (mod) {
+                    round_modulated_row(w, x_in + r * in, *mod, tmp, bf16 ? bf16 + r * row : nullptr,
+                                        u8 ? u8 + r * row : nullptr, scales ? scales + r : nullptr);
+                } else if (pre) {
                     snake_round_row(w, x_in + r * in, *pre, tmp, bf16 ? bf16 + r * row : nullptr,
                                     u8 ? u8 + r * row : nullptr, scales ? scales + r : nullptr);
                 } else {
@@ -629,6 +636,36 @@ void convolve_transposed(const float * x, int64_t t, const Packed & w, const flo
 
 void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) {
     convolve(x, t, w, bias, dilation, y, nullptr);
+}
+
+void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work) {
+    if (n <= 0) return;
+    const float * src = x;
+    const RmsModulate * fused_mod = nullptr;
+    std::vector<float> tmp;
+    if (mod) {
+        if (rounds_input(*outs[0].w)) {
+            fused_mod = mod;
+        } else {
+            const int64_t in = outs[0].w->in;
+            if (!work) {
+                tmp.resize((size_t) (t * in));
+                work = tmp.data();
+            }
+            rms_norm_modulate(x, t, in, mod->eps, mod->shift, mod->scale, work);
+            src = work;
+        }
+    }
+    const Input in(*outs[0].w, src, t, nullptr, fused_mod);
+    std::vector<Product> ps;
+    ps.reserve((size_t) n);
+    for (int i = 0; i < n; i++) {
+        if (outs[i].w->k != 1 || outs[i].w->in != outs[0].w->in || outs[i].w->format != outs[0].w->format) {
+            throw std::logic_error("linear_group outputs must be linear layers of the same input width and format");
+        }
+        ps.push_back(convolution(in, t, *outs[i].w, outs[i].bias, 1, outs[i].y));
+    }
+    run(ps);
 }
 
 void conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y) {

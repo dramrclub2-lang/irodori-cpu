@@ -146,13 +146,12 @@ Dit::Prepared Dit::prepare(const Conditions & c) const {
             const int64_t n = tokens[s];
             if (n == 0) continue;
             const std::string name = kSectionWeights[s];
-            std::vector<float> ks = linears_.apply(b + "attn_k_" + name, *rows[s], n);
+            linears_.apply_group(*rows[s], n, {{b + "attn_k_" + name, &block.k[s]}, {b + "attn_v_" + name, &block.v[s]}});
+            std::vector<float> & ks = block.k[s];
             rms_norm(ks.data(), n * heads_, head_dim, eps_);
             for (int64_t r = 0; r < n * heads_; r++) {
                 for (int64_t d = 0; d < head_dim; d++) ks[(size_t) (r * head_dim + d)] *= k_norm[(r % heads_) * head_dim + d];
             }
-            block.k[s] = std::move(ks);
-            block.v[s] = linears_.apply(b + "attn_v_" + name, *rows[s], n);
         }
         p.blocks.push_back(std::move(block));
     }
@@ -166,46 +165,24 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
     const int64_t head_dim = dim_ / heads_, half = heads_ / 2, nb = (int64_t) branches.size(), rows_all = nb * s;
     const float attention_scale = 1.0f / std::sqrt((float) head_dim);
 
-    // RoPE's angles: frame f turns pair j of a head by f * theta^(-2j / head_dim).
-    std::vector<float> cos_t((size_t) (s * head_dim / 2)), sin_t(cos_t.size());
-    for (int64_t f = 0; f < s; f++) {
-        for (int64_t j = 0; j < head_dim / 2; j++) {
-            const float angle = (float) f * std::pow(theta_, -2.0f * (float) j / (float) head_dim);
-            cos_t[(size_t) (f * head_dim / 2 + j)] = std::cos(angle);
-            sin_t[(size_t) (f * head_dim / 2 + j)] = std::sin(angle);
+    // RoPE's angles, cached for the sentence's frame count: interleaved [cos, sin] for pair j at frame f.
+    if (rope_frames_ != s) {
+        rope_.resize((size_t) (s * head_dim));
+        std::vector<float> freq((size_t) (head_dim / 2));
+        for (int64_t j = 0; j < head_dim / 2; j++) freq[(size_t) j] = std::pow(theta_, -2.0f * (float) j / (float) head_dim);
+        for (int64_t f = 0; f < s; f++) {
+            float * rp = &rope_[(size_t) (f * head_dim)];
+            for (int64_t j = 0; j < head_dim / 2; j++) {
+                const float angle = (float) f * freq[(size_t) j];
+                rp[2 * j] = std::cos(angle);
+                rp[2 * j + 1] = std::sin(angle);
+            }
         }
+        rope_frames_ = s;
     }
     auto rows = [&](const auto & f) {
         parallel_for((rows_all + 15) / 16, [&](int64_t c) {
             for (int64_t r = c * 16; r < std::min(rows_all, c * 16 + 16); r++) f(r);
-        });
-    };
-    // A row of queries or keys: each head normed and weighted, then the first half of the heads turned.
-    auto heads_of = [&](float * a, int64_t f, const float * w) {
-        rms_norm(a, heads_, head_dim, eps_);
-        for (int64_t e = 0; e < dim_; e++) a[e] *= w[e];
-        for (int64_t h = 0; h < half; h++) {
-            float * v = a + h * head_dim;
-            for (int64_t j = 0; j < head_dim / 2; j++) {
-                const float c = cos_t[(size_t) (f * head_dim / 2 + j)], sn = sin_t[(size_t) (f * head_dim / 2 + j)];
-                const float x0 = v[2 * j], x1 = v[2 * j + 1];
-                v[2 * j] = x0 * c - x1 * sn;
-                v[2 * j + 1] = x0 * sn + x1 * c;
-            }
-        }
-    };
-    auto modulate = [&](const std::vector<float> & x, const std::vector<float> & shift, const std::vector<float> & scl) {
-        std::vector<float> h = x;
-        rows([&](int64_t r) {
-            float * hr = &h[(size_t) (r * dim_)];
-            rms_norm(hr, 1, dim_, eps_);
-            for (int64_t i = 0; i < dim_; i++) hr[i] = hr[i] * (scl[(size_t) i] + 1.0f) + shift[(size_t) i];
-        });
-        return h;
-    };
-    auto add_gated = [&](std::vector<float> & x, const std::vector<float> & d, const std::vector<float> & gate) {
-        rows([&](int64_t r) {
-            for (int64_t c = 0; c < dim_; c++) x[(size_t) (r * dim_ + c)] += d[(size_t) (r * dim_ + c)] * gate[(size_t) c];
         });
     };
     // The sections each branch attends to after the latent's own keys, in the official order.
@@ -221,21 +198,24 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
         if (br.speaker == Branch::Speaker::Noise && p.tokens[Prepared::SpeakerNoise] == 0) throw std::logic_error("a branch attends to speaker noise that was not given");
     }
 
-    std::vector<float> x0 = linears_.apply("dit.in_proj.weight", x_in, s), x((size_t) (rows_all * dim_));
-    for (int64_t b = 0; b < nb; b++) std::copy(x0.begin(), x0.end(), x.begin() + b * s * dim_);
-    std::vector<float> keys, values, y((size_t) (rows_all * dim_));
+    std::vector<float> x = linears_.apply("dit.in_proj.weight", x_in, s);
+    x.resize((size_t) (rows_all * dim_));
+    for (int64_t b = 1; b < nb; b++) std::copy_n(x.begin(), s * dim_, x.begin() + b * s * dim_);
+    std::vector<float> keys, values;
+    auto & y = buf_y_, & h = buf_h_, & q = buf_q_, & k = buf_k_, & v = buf_v_, & g = buf_g_, & a = buf_a_, & u = buf_u_;
+    y.resize(x.size());
+    auto apply = [&](const std::string & name, const std::vector<float> & in, std::vector<float> & out) {
+        linears_.apply_into(name, in, rows_all, out);
+    };
     for (int64_t i = 0; i < layers_; i++) {
         const std::string b = "dit.blk." + std::to_string(i) + ".";
         const Modulation & m = mods[(size_t) i];
         const Prepared::Block & pb = p.blocks[(size_t) i];
-        std::vector<float> h = modulate(x, m.attn_shift, m.attn_scale);
-        std::vector<float> q = linears_.apply(b + "attn_q", h, rows_all), k = linears_.apply(b + "attn_k", h, rows_all);
-        const std::vector<float> v = linears_.apply(b + "attn_v", h, rows_all);
+        const RmsModulate attn_mod{eps_, m.attn_shift.data(), m.attn_scale.data()};
+        linears_.apply_group(x, rows_all, {{b + "attn_q", &q}, {b + "attn_k", &k}, {b + "attn_v", &v}, {b + "attn_gate", &g}},
+                             &attn_mod, &h);
         const float * q_norm = m_.tensor(b + "q_norm").f32(), * k_norm = m_.tensor(b + "k_norm").f32();
-        rows([&](int64_t r) {
-            heads_of(&q[(size_t) (r * dim_)], r % s, q_norm);
-            heads_of(&k[(size_t) (r * dim_)], r % s, k_norm);
-        });
+        k_.qk_norm_rope(q.data(), k.data(), rows_all, s, heads_, half, head_dim, eps_, q_norm, k_norm, rope_.data());
         const bool scaling = i < scale.layers && scale.factor != 1;
         for (int64_t br = 0; br < nb; br++) {
             keys.assign(k.begin() + br * s * dim_, k.begin() + (br + 1) * s * dim_);
@@ -255,15 +235,15 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
             k_.attention(&q[(size_t) (br * s * dim_)], s, keys.data(), values.data(), (int64_t) keys.size() / dim_, heads_, head_dim,
                          attention_scale, &y[(size_t) (br * s * dim_)]);
         }
-        const std::vector<float> g = linears_.apply(b + "attn_gate", h, rows_all);
         k_.sigmoid_gate(y.data(), g.data(), (int64_t) y.size());
-        add_gated(x, linears_.apply(b + "attn_o", y, rows_all), m.attn_gate);
+        apply(b + "attn_o", y, q);
+        k_.add_gated(x.data(), q.data(), m.attn_gate.data(), rows_all, dim_);
 
-        h = modulate(x, m.ffn_shift, m.ffn_scale);
-        std::vector<float> a = linears_.apply(b + "ffn_gate", h, rows_all);
-        const std::vector<float> u = linears_.apply(b + "ffn_up", h, rows_all);
+        const RmsModulate ffn_mod{eps_, m.ffn_shift.data(), m.ffn_scale.data()};
+        linears_.apply_group(x, rows_all, {{b + "ffn_gate", &a}, {b + "ffn_up", &u}}, &ffn_mod, &h);
         k_.swiglu(a.data(), u.data(), (int64_t) a.size());
-        add_gated(x, linears_.apply(b + "ffn_down", a, rows_all), m.ffn_gate);
+        apply(b + "ffn_down", a, q);
+        k_.add_gated(x.data(), q.data(), m.ffn_gate.data(), rows_all, dim_);
         if (block) block((int) i, x);
     }
     const float * out_norm = m_.tensor("dit.out_norm").f32();
