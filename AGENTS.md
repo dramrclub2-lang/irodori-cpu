@@ -41,8 +41,10 @@ Muse. Earlier versions of the model are not read.
 - `src/gguf.*`: the GGUF reader (the file mapped, its keys and its F32, F16, Q8_0 and BF16 tensors).
 - `src/kernels.h`: the interface every ISA's kernels fill, the precisions and the packed weight;
   `src/kernels/plain.cpp` the plain ones; `src/kernels/avx512-products.cpp` the AVX-512 matrix products of every
-  format and the codec's fused residual unit, `src/kernels/avx512-pack.cpp` the packing of their weights and
-  `src/kernels/avx512.cpp` the rest; `src/kernels/dispatch.cpp` the choice of a set for the CPU and the
+  format and the grouped linear layers, `src/kernels/avx512-codec.cpp` the codec's fused residual units and its
+  single-channel conv_out, `src/kernels/avx512-products.h` what the two share, `src/kernels/avx512-pack.cpp` the
+  packing of their weights and `src/kernels/avx512.cpp` the rest (the attention, the DiT's norms and RoPE, tanh);
+  `src/kernels/dispatch.cpp` the choice of a set for the CPU and the
   precision. `src/numeric.h`: the rounding to half precision and BF16 and the int8 quantization that every set shares,
   so that the plain kernels multiply the same values.
 - `src/stages.*`: each request stage's time and multiply-adds, which the worker's `end` line gives.
@@ -103,8 +105,9 @@ Muse. Earlier versions of the model are not read.
   steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks), `share.py` (each stage's share of them),
   `cer.py` (the CER of a worker's speech on speech-bench's sentences, heard by qwen3-asr-1.7b), `precision-runs.sh`
   (every precision's speed, memory and CER), `load-probe.py` (the disk's read speed and a worker's load and first
-  requests from a dropped page cache, a prefetched one and a warm one) and `release-runs.py` (published releases'
-  workers on the same sentences, in turn).
+  requests from a dropped page cache, a prefetched one and a warm one), `release-runs.py` (published releases'
+  workers on the same sentences, in turn), `stage-profile.cpp` (each operation's and shape's time in a warm DiT step
+  or decoder pass) and `attention.cpp` (the DiT's attention alone).
 
 Build with `cmake -B build && cmake --build build -j`.
 
@@ -589,7 +592,9 @@ alternated the three builds, RTFx 4.288 to 4.424 under the quota (codec 23.14 to
 threads, for a peak of 2,183 MiB. An idle worker then holds about 55 MB a second of its longest sentence, 0.55 GB for
 10 s and 1.3 GB for 24 s, against the 5.5 GiB all of Muse's processes can use; the user chose the speed
 (2026-12-13). Since the residual unit was fused (Codec, above) the buffers are two, about 37 MB a second of
-the longest sentence.
+the longest sentence; since the last blocks run in time chunks (#6) they hold blk.1's output alone, about 9 MB a
+second, and each thread keeps two chunk buffers of about 2.5 MB. The DiT keeps a step's buffers too (#9), a few MB a
+second of the longest sentence for each branch.
 
 int8 then took one scale for each row, where it had one for each block of 32 values as Q8_0 has: a weight's output
 channel of a tap, rounded again from a Q8_0 file's values when it is packed, and a frame of a product's input. A
@@ -629,17 +634,54 @@ development machine (2026-12-12): the median F0 and spectral centroid of the voi
 The caption sets the kind of voice, and the seed moves its pitch by about 15% and its timbre, so candidates differ
 within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
 
+### idunafu's changes (#5 to #12)
+
+idunafu's issues #5 to #12 proposed, each on a branch of 0.1.5, the page releases and embedding prefetch of the load,
+the packing on every thread, the codec's time chunks and fused snakes, the int8 tiles of 8 by 48, the DiT's grouped
+projections and fused modulation, the attention's tiles and segments, and the profilers; they were merged with the
+changes their commits name (ba113c8 to 95bc220, then 32c26e6). On the development machine (2026-12-15, booted
+2026-12-14 15:11 UTC):
+
+- The audio was the same byte for byte as the commit before, in 24 runs (`say` at every precision and file, voice or
+  none, 2 and 3 threads, a two-character text, v5-Small with a caption and with a voice), after every commit but #7
+  (conv_out's sums in another order at f32 and bf16, and tanh) and #9 (FMA in the DiT's norms, RoPE and gated adds).
+  The chunked decoder gave the whole layers' samples to the bit on every dump at 2 and 3 threads, and on 1, 2 and 7
+  frames.
+- Against the official dumps every stage came as close as on 0.1.5, at every precision: the codec's blocks to the
+  same 0.1 dB, the DiT's branches within 1.4 dB (int8's lowest 26.3 dB where it was 24.9), the text and speaker as
+  before. bf16's codec on noise-kv (39.6 dB) and int8's whole synthesis (-4.8 dB on noise-kv) failed their bounds on
+  0.1.5 already; the bounds were changed (cebbd58).
+- `bench/cer.py` with 6 seeds (120 takes, 3,618 characters), v5-Small-MF at int8: 1.80% on 0.1.5 and 2.07% merged.
+  10 of the 75 errors are one take, which said 移動がスムーズです for 移動が少なくて済みます; the rest is within a
+  character of 0.1.5's.
+- Run alternately, 3 rounds each, the 20 sentences (152.0 s of speech), v5-Small-MF's Q8_0 file at int8 under
+  `CPUQuota=150%` with 2 threads, steal 0%. The rounds of each build were within 0.2%.
+
+  | Build | RTFx | Sampling | Codec | Peak memory | A short `say` |
+  |---|---|---|---|---|---|
+  | 0.1.5's main (659f24e) | 5.516 | 9.87 s | 16.41 s | 2,039 MiB | 1.7 s |
+  | Merged (32c26e6) | 6.680 | 7.29 s | 14.31 s | 1,385 MiB | 1.3 to 1.4 s |
+  | Merged, linear layers not split by columns alone | 6.621 | 7.53 s | 14.30 s | 1,385 MiB | 1.3 to 1.4 s |
+  | Merged, transparent huge pages asked for every packed weight and buffer | 6.709 | 7.35 s | 14.22 s | 1,385 MiB | 1.3 s |
+
+  The huge pages gained 0.4%, less in the sampling than without them, and whether Muse's kernel gives them is not
+  known; they were not kept.
+- `bench/stage-profile.cpp` on the merged build, 250 frames at int8: the DiT's products run at 950 G operations a
+  second on one thread and 1,830 to 1,930 on 2 and 4, about nine tenths of vpdpbusd's peak, and the attention takes a
+  fifth of a step. Under `CPUQuota=150%` an operation that runs for long between the quota's periods looks slower than
+  it is (the FFN's gate and up at 1,237 where the others ran at 1,834), so shares are taken without the quota. The
+  decoder's blk.0 and blk.1, which run on whole layers, take 26% of its time at 1,380 to 1,400 G operations a second
+  on 2 threads, more than the chunked blocks after them, so chunking them too has little to gain.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
-- int8's products ran at 29 to 46% of vpdpbusd's peak with a scale for each block, before the codec's units were
-  fused and the scales went to rows; bf16's at 43 to 66% of vdpbf16ps's (above). Neither is measured again.
+- bf16's products ran at 43 to 66% of vdpbf16ps's peak (above), before the changes of idunafu; not measured again.
 - On mf-long the predicted length is 611 frames where the official code gives 610.
-- On Muse the codec still takes 61 to 64% of a long text's time with 0.1.2 (above), and Muse runs at 0.42 to 0.45 of
-  the development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and reads memory at about 0.4 of
-  that machine's core (the probe above), so a gain there carries over. perf on the development machine put the int8 products at 64% of the time, the snakes with the
-  rounding of the products' inputs at 13% and the attention at 7%; the int8 tile was fastest at its 6 rows of 4 to 8
-  (the codec of mf-long 2.34 s against 2.42 to 2.62 s on 4 threads).
+- On Muse the codec took 61 to 64% of a long text's time with 0.1.2 (above), and Muse runs at 0.42 to 0.45 of the
+  development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and reads memory at about 0.4 of that
+  machine's core (the probe above), so a gain there carries over. The merged build is not yet measured on Muse. Its
+  products run near vpdpbusd's peak, so what is left is less work: fewer steps, or a smaller codec.
 - On Muse a load from disk takes the bytes it packs (about 1.04 GB) over the disk's speed: about 6 s in its burst and
   13 to 21 s at its 55 MB/s after it, and the balloon leaves no room to keep the file cached; fewer bytes are what
   would make it faster. The embedding rows are read alone since 14339e6, not yet measured on Muse. Why one `say` of
