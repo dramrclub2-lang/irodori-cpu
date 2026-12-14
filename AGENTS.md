@@ -102,8 +102,9 @@ Muse. Earlier versions of the model are not read.
   `worker-bench.py` (a worker given one request after another, summing its stages), `timed.py` (wall time, peak memory and
   steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks), `share.py` (each stage's share of them),
   `cer.py` (the CER of a worker's speech on speech-bench's sentences, heard by qwen3-asr-1.7b), `precision-runs.sh`
-  (every precision's speed, memory and CER) and `load-probe.py` (the disk's read speed and a worker's load and first
-  requests from a dropped page cache, a prefetched one and a warm one).
+  (every precision's speed, memory and CER) `load-probe.py` (the disk's read speed and a worker's load and first
+  requests from a dropped page cache, a prefetched one and a warm one) and `release-runs.py` (published releases'
+  workers on the same sentences, in turn).
 
 Build with `cmake -B build && cmake --build build -j`.
 
