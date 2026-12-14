@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <variant>
@@ -52,10 +53,13 @@ public:
     bool boolean(const std::string & key) const;
 
     /**
-     * Lets the system drop the file's pages from memory, once the weights that were copied for the kernels no longer
-     * need them; a tensor read later is read from the file again.
+     * Lets the system drop the file's pages of the tensors of 64 KiB or more whose names start with one of `prefixes`,
+     * once they are copied for the kernels; a tensor read later is read from the file again.
      */
-    void release() const;
+    void release(std::initializer_list<const char *> prefixes) const;
+
+    /** Starts reading `bytes` at `data`, inside the file, so that the faults on them do not wait one after another. */
+    void prefetch(const void * data, size_t bytes) const;
 
     /** Has a fault in the tensor read only its own pages from the file, for a tensor read a few rows at a time. */
     void read_rows_only(const Tensor & t) const;

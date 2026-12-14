@@ -1,5 +1,6 @@
 #include "gguf.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -193,9 +194,40 @@ Gguf::~Gguf() {
     if (map_) munmap(map_, size_);
 }
 
-void Gguf::release() const {
-    // The pages of a private read-only file mapping are dropped and read from the file again on the next access.
-    if (map_ && madvise(map_, size_, MADV_DONTNEED) != 0) throw std::runtime_error("cannot release the pages of " + path_);
+void Gguf::release(std::initializer_list<const char *> prefixes) const {
+    // The pages of a private read-only file mapping are dropped and read from the file again on the next access. Kept,
+    // they raised the worker's peak resident memory to 4.33 GiB with a model file of 1.92 GB (development machine,
+    // 2026-12-10), against Muse's 5.5 GiB in all. Each component releases its own once packed, so that the file's
+    // pages and every packed copy are not resident at once; the norms, biases and alphas under 64 KiB, which every
+    // request reads, stay.
+    const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
+    std::vector<std::pair<uintptr_t, uintptr_t>> ranges;
+    for (const auto & [name, t] : tensors_) {
+        if (t.bytes < 64 * 1024) continue;
+        for (const char * p : prefixes) {
+            if (name.rfind(p, 0) != 0) continue;
+            ranges.emplace_back((uintptr_t) t.data, (uintptr_t) t.data + t.bytes);
+            break;
+        }
+    }
+    std::sort(ranges.begin(), ranges.end());
+    for (size_t i = 0; i < ranges.size();) {
+        uintptr_t begin = ranges[i].first, end = ranges[i].second;
+        for (i++; i < ranges.size() && ranges[i].first <= end; i++) end = std::max(end, ranges[i].second);
+        // Only whole pages, so that a small tensor sharing a page with a large one keeps it.
+        begin = (begin + page - 1) & ~(page - 1);
+        end &= ~(page - 1);
+        if (end > begin && madvise((void *) begin, end - begin, MADV_DONTNEED) != 0) {
+            throw std::runtime_error("cannot release the pages of " + path_);
+        }
+    }
+}
+
+void Gguf::prefetch(const void * data, size_t bytes) const {
+    const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
+    const uintptr_t begin = (uintptr_t) data & ~(page - 1);
+    const uintptr_t end = ((uintptr_t) data + bytes + page - 1) & ~(page - 1);
+    if (madvise((void *) begin, end - begin, MADV_WILLNEED) != 0) throw std::runtime_error("cannot read ahead in " + path_);
 }
 
 void Gguf::read_rows_only(const Tensor & t) const {

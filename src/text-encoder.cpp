@@ -126,6 +126,7 @@ TextEncoder::TextEncoder(const Gguf & model, const Kernels & kernels)
         if (proj.ne.size() != 2 || proj.ne[1] != dim_) throw std::runtime_error(p + "proj does not give irodori-tts.text.dim channels");
     }
     add(linears_, Condition::Text);
+    m_.release({"text."});
 }
 
 void TextEncoder::add(Linears & linears, Condition c) const {
@@ -151,7 +152,7 @@ const Linears & TextEncoder::linears(Condition c) const {
     if (!captions_) {
         captions_ = std::make_unique<Linears>(m_, k_, Precision::F32);
         add(*captions_, Condition::Caption);
-        m_.release();
+        m_.release({"caption.", "style."});
     }
     return *captions_;
 }
@@ -202,9 +203,14 @@ std::vector<float> TextEncoder::encode(const std::vector<int32_t> & ids, Conditi
     const std::string backbone = condition == Condition::Text ? "text." : "caption.", p = projector(condition);
     const Linears & layers = linears(condition);
     const Tensor & embd = m_.tensor(backbone + "embd");
-    std::vector<float> x((size_t) (n * hidden_));
+    // The rows are read only where they fault (read_rows_only), so they are asked for all at once first.
+    const size_t row_bytes = embd.bytes / (size_t) embd.ne[1];
     for (int64_t t = 0; t < n; t++) {
         if (ids[(size_t) t] < 0 || ids[(size_t) t] >= embd.ne[1]) throw std::out_of_range("a token id is past the vocabulary");
+        m_.prefetch((const uint8_t *) embd.data + (size_t) ids[(size_t) t] * row_bytes, row_bytes);
+    }
+    std::vector<float> x((size_t) (n * hidden_));
+    for (int64_t t = 0; t < n; t++) {
         const int64_t at = (int64_t) ids[(size_t) t] * hidden_;
         float * xt = &x[(size_t) (t * hidden_)];
         if (embd.type == DType::Q8_0) {

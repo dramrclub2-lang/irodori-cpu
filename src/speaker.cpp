@@ -26,6 +26,7 @@ SpeakerEncoder::SpeakerEncoder(const Gguf & model, const Kernels & kernels) : m_
         const std::string b = "speaker.blk." + std::to_string(i) + ".";
         for (const char * w : {"attn_q", "attn_k", "attn_v", "attn_o", "attn_gate", "ffn_gate", "ffn_up", "ffn_down"}) linears_.add(b + w);
     }
+    m_.release({"speaker."});
 }
 
 std::vector<float> SpeakerEncoder::encode(const std::vector<float> & latent) const {

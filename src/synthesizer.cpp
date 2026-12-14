@@ -52,9 +52,6 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels)
         style_max_tokens_ = (int64_t) m_.u64("irodori-tts.style.max_tokens");
     }
     if (!m_.boolean("irodori-tts.duration.null_speaker")) throw std::runtime_error("the model has no null speaker, which the voice none speaks with");
-    // The packed copies hold the weights now. Kept, the file's pages raised the worker's peak resident memory to
-    // 4.33 GiB with a model file of 1.92 GB (development machine, 2026-12-10), against Muse's 5.5 GiB in all.
-    m_.release();
 }
 
 Voice Synthesizer::voice_from_latent(const std::vector<float> & latent) const {
