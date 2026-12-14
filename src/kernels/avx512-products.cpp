@@ -27,8 +27,8 @@ thread_local Scratch<float> t_pre_row;
 
 namespace {
 
-// vpdpbusd by its intrinsic. An inline asm with a "+v" operand, which GCC 14 ran 1.3% faster in the codec, made GCC
-// 11 (CI's, which builds the releases) keep all 24 accumulators on the stack, a load and a store around every
+// vpdpbusd by its intrinsic. An inline asm with a "+v" operand, which GCC 14 ran 1.3% faster in the codec, made GCC 11
+// (Ubuntu 22.04's, which built 0.1.6's release) keep all 24 accumulators on the stack, a load and a store around every
 // vpdpbusd: 0.1.6's release ran its int8 products at 0.44 of the speed, the whole worker at 0.6 of 0.1.5's on Muse and
 // the development machine. With the intrinsic, GCC 11, 12, 13 and 14 and clang 18 ran within 1.5% of each other
 // (development machine, 2026-12-15).
