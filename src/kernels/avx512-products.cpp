@@ -25,11 +25,21 @@ namespace avx512 {
 
 namespace {
 
-// A tile is 12 output rows by kCols output channels: 24 accumulators of the 32 registers, two weight vectors and a
-// broadcast input. int8 keeps 6 rows, since each needs its block's integer sums beside its float32 ones.
+// A tile is 12 output rows by 32 output channels for F32/F16/BF16 (24 accumulators, two weight vectors and a
+// broadcast input), and 8 output rows by 48 output channels for int8 (24 int32 accumulators, three weight vectors).
 constexpr int64_t kRows = 12;
-constexpr int64_t kRows8 = 6;
+constexpr int64_t kRows8 = 8;
 constexpr int64_t kChunk = 96;
+
+// GCC's register allocator does not keep the loop-carried vpdpbusd accumulators in place and copies them with vmovdqa
+// in every iteration; a read-modify-write "+v" operand keeps all 24 where they are (idunafu, 2026-12-14).
+inline void dpbusd(__m512i & acc, __m512i u8_a, __m512i s8_b) {
+#if defined(__GNUC__) && !defined(__clang__)
+    asm("vpdpbusd %2, %1, %0" : "+v"(acc) : "v"(u8_a), "v"(s8_b));
+#else
+    acc = _mm512_dpbusd_epi32(acc, u8_a, s8_b);
+#endif
+}
 
 /** One input of a product: output row r reads input row r + offset when lo <= r < hi, and zeros otherwise. */
 struct Term {
@@ -215,57 +225,103 @@ template <Format F> void tile(const Product & p, int64_t r0, int64_t nr, int64_t
 // the float32 sums term after term, as the plain kernels add them. With a scale for each block of 32, as Q8_0 has, the
 // conversions took a tenth of the products' time; a scale for each row cut the codec's time at int8 by 11% and a step
 // of the DiT's by 10 to 12%, the CER unchanged (development machine, 2026-12-13).
-void tile_int8(const Product & p, int64_t r0, int64_t nr, int64_t t, const void * zeros, const float * zero_scale) {
+//
+// One tap (term j) of an 8x48 int8 product over rows [r_begin, r_end) (at most kChunk rows so y stays in L1d).
+// Keeping the tap loop outside the row loop keeps one tap's weight panel (9-37 KB in the codec) hot in L1d across all
+// 12 row tiles while writing/accumulating directly into p.y with zero stack acc buffer.
+template <int C, bool FirstTap>
+void tap_int8_cols(const Product & p, int j, int64_t r_begin, int64_t r_end, int64_t t, int64_t cols,
+                   const void * zeros, const float * zero_scale) {
     const Packed & w = *p.w;
-    const int64_t cols = std::min<int64_t>(kCols, w.out - t * kCols), ot = tiles(w.out), nb = blocks(w.in);
-    const __mmask16 m0 = lanes(cols), m1 = lanes(cols - 16);
-    const __m512 b0 = _mm512_maskz_loadu_ps(m0, p.bias + t * kCols), b1 = _mm512_maskz_loadu_ps(m1, p.bias + t * kCols + 16);
-    __m512 acc0[kRows8], acc1[kRows8];
-    UNROLL for (int rr = 0; rr < kRows8; rr++) {
-        acc0[rr] = b0;
-        acc1[rr] = b1;
+    const int64_t ot = tiles8(w.out), padded = blocks(w.in) * kBlock;
+    const Term & term = p.terms[j];
+    const size_t at = (size_t) (term.tap * ot + t);
+    const int8_t * wp = static_cast<const int8_t *>(w.values) + at * (size_t) padded * kCols8;
+
+    __mmask16 mask[C];
+    __m512 bias[C], cv[C];
+    __m512i sum_init[C];
+    UNROLL for (int c = 0; c < C; c++) {
+        mask[c] = lanes(cols - c * 16);
+        if constexpr (FirstTap) bias[c] = _mm512_maskz_loadu_ps(mask[c], p.bias + t * kCols8 + c * 16);
+        cv[c] = _mm512_loadu_ps(w.scales.data() + at * kCols8 + c * 16);
+        sum_init[c] = _mm512_loadu_si512(w.sums.data() + at * kCols8 + c * 16);
     }
-    for (int j = 0; j < p.n_terms; j++) {
-        const Term & term = p.terms[j];
-        const uint8_t * xr[kRows8];
-        const float * xs[kRows8];
-        term_rows<kRows8>(term, r0, nr, nb * kBlock, zeros, xr, p.x_scales, zero_scale, xs);
-        const size_t at = (size_t) (term.tap * ot + t);
-        const int8_t * wp = static_cast<const int8_t *>(w.values) + at * nb * kBlock * kCols;
-        // The integer sums start from the correction, which spares a subtraction per row.
-        const __m512i s0 = _mm512_loadu_si512(w.sums.data() + at * kCols), s1 = _mm512_loadu_si512(w.sums.data() + at * kCols + 16);
-        __m512i i0[kRows8], i1[kRows8];
+
+    for (int64_t r0 = r_begin; r0 < r_end; r0 += kRows8) {
+        const int64_t nr = std::min<int64_t>(kRows8, r_end - r0);
+        __m512i iv[kRows8][C];
         UNROLL for (int rr = 0; rr < kRows8; rr++) {
-            i0[rr] = s0;
-            i1[rr] = s1;
+            UNROLL for (int c = 0; c < C; c++) iv[rr][c] = sum_init[c];
         }
-        for (int64_t b = 0; b < nb; b++) {
-            UNROLL for (int64_t g = 0; g < kBlock / 4; g++) {
-                const int8_t * wg = wp + (b * kBlock / 4 + g) * kCols * 4;
-                const __m512i w0 = _mm512_loadu_si512(wg), w1 = _mm512_loadu_si512(wg + 64);
+        const float * xs[kRows8];
+        if (nr == kRows8 && r0 >= term.lo && r0 + kRows8 <= term.hi) {
+            const int64_t first = r0 + term.offset;
+            const uint8_t * xb = static_cast<const uint8_t *>(term.x) + first * padded;
+            UNROLL for (int rr = 0; rr < kRows8; rr++) xs[rr] = p.x_scales + first + rr;
+            for (int64_t k = 0; k < padded; k += 4) {
+                const int8_t * wk = wp + k * kCols8;
+                __m512i wv[C];
+                UNROLL for (int c = 0; c < C; c++) wv[c] = _mm512_loadu_si512(wk + c * 64);
                 UNROLL for (int rr = 0; rr < kRows8; rr++) {
                     int32_t four;
-                    std::memcpy(&four, xr[rr] + b * kBlock + g * 4, 4);
+                    std::memcpy(&four, xb + rr * padded + k, 4);
                     const __m512i x4 = _mm512_set1_epi32(four);
-                    i0[rr] = _mm512_dpbusd_epi32(i0[rr], x4, w0);
-                    i1[rr] = _mm512_dpbusd_epi32(i1[rr], x4, w1);
+                    UNROLL for (int c = 0; c < C; c++) dpbusd(iv[rr][c], x4, wv[c]);
+                }
+            }
+        } else {
+            const uint8_t * xr[kRows8];
+            term_rows<kRows8>(term, r0, nr, padded, zeros, xr, p.x_scales, zero_scale, xs);
+            for (int64_t k = 0; k < padded; k += 4) {
+                const int8_t * wk = wp + k * kCols8;
+                __m512i wv[C];
+                UNROLL for (int c = 0; c < C; c++) wv[c] = _mm512_loadu_si512(wk + c * 64);
+                UNROLL for (int rr = 0; rr < kRows8; rr++) {
+                    int32_t four;
+                    std::memcpy(&four, xr[rr] + k, 4);
+                    const __m512i x4 = _mm512_set1_epi32(four);
+                    UNROLL for (int c = 0; c < C; c++) dpbusd(iv[rr][c], x4, wv[c]);
                 }
             }
         }
-        const __m512 c0 = _mm512_loadu_ps(w.scales.data() + at * kCols), c1 = _mm512_loadu_ps(w.scales.data() + at * kCols + 16);
         UNROLL for (int rr = 0; rr < kRows8; rr++) {
+            if (rr >= nr) break;
             const __m512 scale = _mm512_set1_ps(*xs[rr]);
-            acc0[rr] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(i0[rr]), _mm512_mul_ps(c0, scale), acc0[rr]);
-            acc1[rr] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(i1[rr]), _mm512_mul_ps(c1, scale), acc1[rr]);
+            float * yr = p.y + (r0 + rr - p.y_from) * p.y_stride + t * kCols8;
+            UNROLL for (int c = 0; c < C; c++) {
+                __m512 base;
+                if constexpr (FirstTap) {
+                    base = bias[c];
+                } else {
+                    base = _mm512_maskz_loadu_ps(mask[c], yr + c * 16);
+                }
+                _mm512_mask_storeu_ps(yr + c * 16, mask[c], _mm512_fmadd_ps(_mm512_cvtepi32_ps(iv[rr][c]), _mm512_mul_ps(cv[c], scale), base));
+            }
         }
     }
-    UNROLL for (int rr = 0; rr < kRows8; rr++) {
-        if (rr >= nr) break;
-        float * yr = p.y + (r0 + rr - p.y_from) * p.y_stride + t * kCols;
-        _mm512_mask_storeu_ps(yr, m0, acc0[rr]);
-        _mm512_mask_storeu_ps(yr + 16, m1, acc1[rr]);
+}
+
+void run_int8_tile(const Product & p, int64_t r_begin, int64_t r_end, int64_t t, const void * zeros, const float * zero_scale) {
+    const int64_t cols = std::min<int64_t>(kCols8, p.w->out - t * kCols8);
+    if (p.n_terms <= 0 || r_begin >= r_end) return;
+    const int64_t step = p.n_terms > 1 ? kChunk : (r_end - r_begin);
+    for (int64_t rb = r_begin; rb < r_end; rb += step) {
+        const int64_t re = std::min(r_end, rb + step);
+        if (cols > 32) {
+            tap_int8_cols<3, true>(p, 0, rb, re, t, cols, zeros, zero_scale);
+            for (int j = 1; j < p.n_terms; j++) tap_int8_cols<3, false>(p, j, rb, re, t, cols, zeros, zero_scale);
+        } else if (cols > 16) {
+            tap_int8_cols<2, true>(p, 0, rb, re, t, cols, zeros, zero_scale);
+            for (int j = 1; j < p.n_terms; j++) tap_int8_cols<2, false>(p, j, rb, re, t, cols, zeros, zero_scale);
+        } else {
+            tap_int8_cols<1, true>(p, 0, rb, re, t, cols, zeros, zero_scale);
+            for (int j = 1; j < p.n_terms; j++) tap_int8_cols<1, false>(p, j, rb, re, t, cols, zeros, zero_scale);
+        }
     }
 }
+
+int64_t output_tiles(const Packed & w) { return w.format == Format::Int8 ? tiles8(w.out) : tiles(w.out); }
 
 // Single-output-channel convolution (codec.dec.conv_out, 96 -> 1 k=7): dense weight extraction avoids 128-byte
 // strided weight loads and uses all 16/32/64 SIMD lanes across `in` instead of leaving 15 of 16 output lanes masked.
@@ -274,18 +330,18 @@ void run_rows_out1(const Product & p, int64_t r_begin, int64_t r_end, const void
     const Format f = w.format;
     const float bias0 = p.bias[0];
     if (f == Format::Int8) {
-        const int64_t ot = tiles(w.out), padded_in = blocks(w.in) * kBlock;
+        const int64_t ot = tiles8(w.out), padded_in = blocks(w.in) * kBlock;
         const int64_t padded64 = (padded_in + 63) / 64 * 64;
         std::vector<int8_t> w_flat((size_t) p.n_terms * (size_t) padded64, 0);
         int32_t w_sum[8];
         float w_scale[8];
         for (int j = 0; j < p.n_terms; j++) {
             const size_t at = (size_t) (p.terms[j].tap * ot);
-            const int8_t * wp = static_cast<const int8_t *>(w.values) + at * (size_t) padded_in * kCols;
+            const int8_t * wp = static_cast<const int8_t *>(w.values) + at * (size_t) padded_in * kCols8;
             int8_t * dst = w_flat.data() + (size_t) j * (size_t) padded64;
-            for (int64_t k = 0; k < padded_in; k += 4) std::memcpy(dst + k, wp + k * kCols, 4);
-            w_sum[j] = w.sums[at * kCols];
-            w_scale[j] = w.scales[at * kCols];
+            for (int64_t k = 0; k < padded_in; k += 4) std::memcpy(dst + k, wp + k * kCols8, 4);
+            w_sum[j] = w.sums[at * kCols8];
+            w_scale[j] = w.scales[at * kCols8];
         }
         for (int64_t r = r_begin; r < r_end; r += 4) {
             const int64_t nr = std::min<int64_t>(4, r_end - r);
@@ -398,15 +454,18 @@ void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin
         return;
     }
     const Format f = p.w->format;
-    const int64_t rows = f == Format::Int8 ? kRows8 : kRows;
+    if (f == Format::Int8) {
+        for (int64_t t = t_begin; t < t_end; t++) run_int8_tile(p, r_begin, r_end, t, zeros, zero_scale);
+        return;
+    }
     for (int64_t t = t_begin; t < t_end; t++) {
-        for (int64_t r = r_begin; r < r_end; r += rows) {
-            const int64_t nr = std::min(rows, r_end - r);
+        for (int64_t r = r_begin; r < r_end; r += kRows) {
+            const int64_t nr = std::min(kRows, r_end - r);
             switch (f) {
                 case Format::F32: tile<Format::F32>(p, r, nr, t, zeros); break;
                 case Format::F16: tile<Format::F16>(p, r, nr, t, zeros); break;
                 case Format::BF16: tile<Format::BF16>(p, r, nr, t, zeros); break;
-                case Format::Int8: tile_int8(p, r, nr, t, zeros, zero_scale); break;
+                case Format::Int8: break;
             }
         }
     }
@@ -417,20 +476,36 @@ void run(const std::vector<Product> & ps) {
         const Product * p;
         int64_t r_begin, r_end, t_begin, t_end;
     };
-    int64_t chunks = 0, bytes = 0;
+    int64_t chunks = 0, bytes = 0, total_ot = 0;
+    bool all_linear_short = !ps.empty();
     for (const Product & p : ps) {
         chunks += (p.rows + kChunk - 1) / kChunk;
         bytes = std::max(bytes, row_bytes(*p.w));
+        total_ot += output_tiles(*p.w);
+        if (p.n_terms != 1 || p.rows > 512) all_linear_short = false;
     }
     // Enough jobs for every thread to take several, when the rows alone are too few.
     const int64_t want = 8 * (int64_t) threads();
     std::vector<Job> jobs;
-    for (const Product & p : ps) {
-        const int64_t ot = tiles(p.w->out);
-        const int64_t groups = std::max<int64_t>(1, std::min<int64_t>(ot, (want + chunks - 1) / std::max<int64_t>(chunks, 1)));
-        const int64_t per = (ot + groups - 1) / groups;
-        for (int64_t r = 0; r < p.rows; r += kChunk) {
-            for (int64_t t = 0; t < ot; t += per) jobs.push_back({&p, r, std::min(p.rows, r + kChunk), t, std::min(ot, t + per)});
+    // For linear layers with moderate row counts and enough output tiles, partition along output columns only so each
+    // weight panel is streamed once across all rows instead of once per kChunk.
+    if (all_linear_short && total_ot >= 2 * (int64_t) threads()) {
+        for (const Product & p : ps) {
+            const int64_t ot = output_tiles(*p.w);
+            const int64_t groups = std::max<int64_t>(1, std::min<int64_t>(ot, (want * ot + total_ot - 1) / total_ot));
+            for (int64_t g = 0; g < groups; g++) {
+                const int64_t t0 = g * ot / groups, t1 = (g + 1) * ot / groups;
+                if (t0 < t1) jobs.push_back({&p, 0, p.rows, t0, t1});
+            }
+        }
+    } else {
+        for (const Product & p : ps) {
+            const int64_t ot = output_tiles(*p.w);
+            const int64_t groups = std::max<int64_t>(1, std::min<int64_t>(ot, (want + chunks - 1) / std::max<int64_t>(chunks, 1)));
+            const int64_t per = (ot + groups - 1) / groups;
+            for (int64_t r = 0; r < p.rows; r += kChunk) {
+                for (int64_t t = 0; t < ot; t += per) jobs.push_back({&p, r, std::min(p.rows, r + kChunk), t, std::min(ot, t + per)});
+            }
         }
     }
     const std::vector<uint8_t> zeros((size_t) bytes, 0);
@@ -498,7 +573,7 @@ void unit(const float * x, float * out, int64_t t, const ResidualUnit & u, const
         }
         q1.y = t_unit_h.get(kChunk * mid);
         q1.y_from = r0;
-        run_rows(q1, r0, r0 + n, 0, tiles(mid), zeros.data(), &zero_scale);
+        run_rows(q1, r0, r0 + n, 0, output_tiles(w1), zeros.data(), &zero_scale);
 
         uint16_t * bf16 = w2.format == Format::BF16 ? t_unit_bf16.get(kChunk * even(mid)) : nullptr;
         uint8_t * u8 = w2.format == Format::Int8 ? t_unit_u8.get(kChunk * nb * kBlock) : nullptr;
@@ -515,7 +590,7 @@ void unit(const float * x, float * out, int64_t t, const ResidualUnit & u, const
         const void * x2 = bf16 ? (const void *) bf16 : u8 ? (const void *) u8 : (const void *) snaked;
         float * a = t_unit_a.get(kChunk * c);
         Product q2{a, c, n, &w2, u.bias2, scales, {{x2, 0, 0, n, 0}}, 1};
-        run_rows(q2, 0, n, 0, tiles(c), zeros.data(), &zero_scale);
+        run_rows(q2, 0, n, 0, output_tiles(w2), zeros.data(), &zero_scale);
         const float * xr = x + r0 * c;
         float * yr = out + r0 * c;
         if (!next) {

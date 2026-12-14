@@ -10,9 +10,12 @@
 namespace irodori::avx512 {
 
 // The packed weights' tiles of output channels, which pack() lays out and the products read.
+// int8 takes 48 (three vectors by 8 rows, 24 accumulators), which divides each of the codec's widths (96 to 768).
 constexpr int64_t kCols = 32;
+constexpr int64_t kCols8 = 48;
 
 inline int64_t tiles(int64_t out) { return (out + kCols - 1) / kCols; }
+inline int64_t tiles8(int64_t out) { return (out + kCols8 - 1) / kCols8; }
 inline int64_t blocks(int64_t in) { return (in + kBlock - 1) / kBlock; }
 inline int64_t even(int64_t in) { return (in + 1) / 2 * 2; }
 

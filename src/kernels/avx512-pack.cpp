@@ -246,34 +246,36 @@ float quantize_row(const float * v, int64_t n, int64_t padded, float m, int8_t *
  * The layouts, so that a tile reads its weights in order, the channels past `out` zero:
  *   F32 and F16: [tap][tile][in][32];
  *   BF16: [tap][tile][in / 2][32][2], an input pair per 32-bit lane as vdpbf16ps takes it, `in` made even;
- *   int8: [tap][tile][block][8][32][4], four inputs per lane as vpdpbusd takes them, `in` padded with zeros to whole
- *   blocks, with a scale and -128 times the sum of the values for each [tap][tile][32].
+ *   int8: [tap][tile][in / 4][48][4], four inputs per lane as vpdpbusd takes them, `in` padded with zeros to whole
+ *   blocks, with a scale and -128 times the sum of the values for each [tap][tile][48].
  */
 void pack(const Source & w, Format format, Packed & p) {
     p.format = format;
     p.in = w.in;
     p.out = w.out;
     p.k = w.k;
-    const int64_t ot = tiles(w.out), in = w.in, nb = blocks(in), in2 = even(in), padded = nb * kBlock;
+    const int64_t col_tile = format == Format::Int8 ? kCols8 : kCols;
+    const int64_t ot = format == Format::Int8 ? tiles8(w.out) : tiles(w.out);
+    const int64_t in = w.in, nb = blocks(in), in2 = even(in), padded = nb * kBlock;
     if (format == Format::F32 && w.type != DType::F32) throw std::logic_error("an F32 weight is packed from F32 alone");
     const int64_t bytes = format == Format::F32 ? in * 4 : format == Format::F16 ? in * 2 : format == Format::BF16 ? in2 * 2 : padded;
-    const size_t panel_bytes = (size_t) (kCols * bytes);
+    const size_t panel_bytes = (size_t) (col_tile * bytes);
     p.store.reset(new uint8_t[w.k * ot * panel_bytes]);
     if (format == Format::Int8) {
-        p.scales.assign((size_t) (w.k * ot * kCols), 0.0f);
+        p.scales.assign((size_t) (w.k * ot * kCols8), 0.0f);
         p.sums.assign(p.scales.size(), 0);
     }
-    // Each tile of 32 output channels goes into a panel of its own, so the tiles are shared out to the threads, and each
+    // Each tile of output channels goes into a panel of its own, so the tiles are shared out to the threads, and each
     // thread faults in its own panels' pages. Packed on one thread a value at a time, v5-Small-MF's Q8_0 file loaded
     // at int8 in 1.58 s under CPUQuota=150% with 2 threads, and in 0.55 s so (development machine, 2026-12-12). From
     // disk, the page cache dropped, both took 4.55 s: reading the file sets the pace, and asking the system to read it
     // ahead gained nothing.
     parallel_for(w.k * ot, [&](int64_t job) {
         const int64_t tap = job / ot, tile = job % ot;
-        const int64_t first = tile * kCols, cols = std::min(kCols, w.out - first);
+        const int64_t first = tile * col_tile, cols = std::min(col_tile, w.out - first);
         uint8_t * panel = p.store.get() + job * panel_bytes;
         // A full panel is overwritten, so let its thread fault in the pages. Only padding needs zeros.
-        if (cols < kCols) std::memset(panel, 0, panel_bytes);
+        if (cols < col_tile) std::memset(panel, 0, panel_bytes);
         if (format == Format::F32) {
             const auto * src = static_cast<const uint32_t *>(w.data) + (tap * w.out + first) * in;
             transpose_u32_panel<kCols>(src, in, cols, in, reinterpret_cast<uint32_t *>(panel));
@@ -307,10 +309,10 @@ void pack(const Source & w, Format format, Packed & p) {
             const float m = source_row_max(w, tap, first + o, row.data());
             int32_t sum;
             const float scale = quantize_row(row.data(), in, padded, m, stage_q.data() + o * padded, &sum);
-            p.scales[(size_t) (job * kCols + o)] = scale;
-            p.sums[(size_t) (job * kCols + o)] = -128 * sum;
+            p.scales[(size_t) (job * kCols8 + o)] = scale;
+            p.sums[(size_t) (job * kCols8 + o)] = -128 * sum;
         }
-        transpose_u32_panel<kCols>(reinterpret_cast<const uint32_t *>(stage_q.data()), padded / 4, cols, padded / 4,
+        transpose_u32_panel<kCols8>(reinterpret_cast<const uint32_t *>(stage_q.data()), padded / 4, cols, padded / 4,
                                    reinterpret_cast<uint32_t *>(panel));
     });
     p.values = p.store.get();
