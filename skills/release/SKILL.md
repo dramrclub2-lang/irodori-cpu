@@ -19,8 +19,11 @@ irodori-cpu compares its version with the latest tag, and a moved tag would inst
 - Read what changed: `git log --oneline v<previous>..main`.
 - A change to the computation (a kernel, a stage, the sampler) has passed the checks against the official dumps and
   `kernels-check` on the development machine (speed-up skill).
-- A number the README or docs give that the changes move has been measured again (speed-up skill) and replaced (docs
-  skill).
+- The numbers the README and docs give are of the code being released. The commit that moves one measures it again and
+  replaces it (speed-up and docs skills), so a release measures nothing and takes minutes: the tag, CI, the signature
+  and the checks of section 4. If a change left a number behind, measure it with `bench/readme-numbers.py` before
+  tagging, the precisions on two machines at once (2026-12-15: 8 vCPUs of C4D per region, so two c4d-highcpu-4 in one
+  region), and say in AGENTS.md which rows came from which machine.
 
 ## 2. The version
 

@@ -62,4 +62,7 @@ On the development machine, with the AVX-512 kernels and again under `IRODORI_KE
 - A change that trades speed for memory states both; when the trade is not clear, the user decides.
 - The commit's body gives the numbers before and after with their conditions. AGENTS.md's Measuring gets the new
   table or row, its Open questions lose what was answered and gain what was found. A number the README or docs give
-  that moved is replaced there (docs skill).
+  that moved is replaced there in the same commit (docs skill), so that a release measures nothing:
+  `python3 bench/readme-numbers.py OUT texts.txt v [--precisions ...]` gives the README's table in a few minutes, and
+  with `--cer PROMPTS` its CER, needed only when the audio changed (`say` before and after, compared byte for byte).
+  Precisions may run on two machines at once.
