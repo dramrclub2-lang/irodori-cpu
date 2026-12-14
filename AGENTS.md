@@ -212,6 +212,22 @@ Build with `cmake -B build && cmake --build build -j`.
   /home/hatch and, at times, elsewhere: install.sh's tar failed, and its mv from /tmp warned that it could not keep
   the owner. install.sh now unpacks beside the installed versions with `--no-same-owner`, as update does; 0.1.3's
   update to 0.1.4 then ran there without a warning, the signature checked (2026-12-14, booted 03:35:17).
+- `bench/load-probe.py` of 40ac3e5 by an agent on Muse (2026-12-14, AMD EPYC 9D25, booted 15:38:01, 0.1.4, `--threads
+  2 --precision int8`, v5-Small-MF's Q8_0 file, 3 rounds, steal 0.5%). HOME is /home/hatch, so the model folder is
+  `/home/hatch/.cache/speech.cpp/models`, on btrfs over `/dev/mapper/rv` with `compress-force=zstd:3`; the root is an
+  overlay whose upper folder is under /run. MemAvailable was 356 MiB when the probe started. The file read with pread
+  at 182, 165 and 137 MB/s (1 thread of 1 MiB, 1 of 8 MiB, 4 of 1 MiB), then at 52 to 55 MB/s in every way, 16
+  threads and a page at a time through a mapping included, for the remaining 7 reads (about 30 s each): the disk
+  gives a burst and then about 55 MB/s, and more threads do not read faster. A worker from a dropped cache was ready in
+  21.4, 12.9 and 13.0 s, reading 1,138, 1,056 and 1,061 MB with 3.1 to 3.7 s of CPU, so it waits on the disk; the
+  earlier loads from disk of about 6 s match the burst. The load reads what it packs: the DiT, the text encoder
+  without its embeddings, the codec's decoder, the speaker encoder and the duration predictor, about 1.04 GB of the
+  file's 1.65 GB (the caption encoder, the codec's encoder and the `prefix.` tensors, which nothing reads, stay on
+  disk). The first request after the first cold load spent 2.17 s in the text stage, reading 115 MB in 36 major faults,
+  about 3 MB read around each embedding row of 816 bytes; after the other two, 0.05 s and 4 MB. Started right after a
+  run, the file was only 49 to 72% in the page cache, so a warm worker read 0.1 to 259 MB again and was ready in 1.23
+  to 2.46 s. A prefetch of the whole file by 16 threads took 27.8 s and gained nothing. The requests (2.36, 4.92 and
+  2.36 s of speech) took 0.9 to 1.2, 2.1 to 2.3 and 0.9 to 1.0 s whatever the cache.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
@@ -602,9 +618,11 @@ within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
   that machine's core (the probe above), so a gain there carries over. perf on the development machine put the int8 products at 64% of the time, the snakes with the
   rounding of the products' inputs at 13% and the attention at 7%; the int8 tile was fastest at its 6 rows of 4 to 8
   (the codec of mf-long 2.34 s against 2.42 to 2.62 s on 4 threads).
-- On Muse a load from disk still takes about 6 s, and the first request after it spends about 1.2 s more in the text
-  stage. That stage probably reads the text encoders' embedding rows from the file, which `release()` let the system
-  drop; not checked. Why one `say` of 0.1.0 took 14 s where a worker was ready in 5.2 s is not known.
+- On Muse a load from disk takes the bytes it packs (about 1.04 GB) over the disk's speed: about 6 s in its burst and
+  13 to 21 s at its 55 MB/s after it. The first request's text stage reads the embedding rows it needs from the file,
+  each fault reading about 3 MB around its row. What holds Muse's memory, so that MemAvailable was 356 MiB and the
+  file did not stay in the page cache between runs, is not known. Why one `say` of 0.1.0 took 14 s where a worker was
+  ready in 5.2 s is not known.
 
 ## Code
 
