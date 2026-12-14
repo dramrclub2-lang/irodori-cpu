@@ -80,12 +80,12 @@ Muse. Earlier versions of the model are not read.
 - `install.sh`: speech.cpp's installer for this program: a release from github.com into
   `~/.local/share/irodori-cpu/<version>/`, linked from `~/.local/bin`, its signature checked with ssh-keygen where the
   system has it, against `release_keys`, the lines of `tools/release-keys.pub`.
-- `.github/workflows/build.yml`: every push builds the Linux x64 archive on ubuntu-22.04 with GCC 13 from the
-  Ubuntu toolchain PPA, the compiler the kernels are measured with (libstdc++ and libgcc linked in, glibc 2.34 or
-  later), runs `kernels-check`, `signature-check` and `update-check`, and checks what the binary
-  needs and that install.sh's keys are `tools/release-keys.pub`'s; a tag `v<version>` that matches CMakeLists.txt's
-  version attests the archive and makes it and SHA256SUMS a draft release, which the maintainer signs and publishes
-  (`release` skill).
+- `.github/workflows/build.yml`: every push builds the Linux x64 archive on ubuntu-22.04 with its GCC 11 (libstdc++ and
+  libgcc linked in, glibc 2.34 or later; built with GCC 13 from the Ubuntu toolchain PPA, the binary needed glibc 2.35
+  (2026-12-15), so the release skill times the draft's own binary instead), runs `kernels-check`, `signature-check` and
+  `update-check`, and checks what the binary needs and that install.sh's keys are `tools/release-keys.pub`'s; a tag
+  `v<version>` that matches CMakeLists.txt's version attests the archive and makes it and SHA256SUMS a draft release,
+  which the maintainer signs and publishes (`release` skill).
 - `README.md` (Japanese, the default) and `README.en.md` (English) say the same; `docs/` (Japanese) holds what the
   README points to: `options.md`, `worker.md` and `accuracy.md`.
 - `tests/`: checks against the official implementation, on the dumps that speech.cpp's

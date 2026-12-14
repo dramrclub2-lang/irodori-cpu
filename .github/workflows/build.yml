@@ -25,20 +25,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # The kernels are measured with GCC 13 on the development machine. Ubuntu 22.04's GCC 11 compiled 0.1.6's int8
-      # tile with its accumulators on the stack, and the release ran at 0.6 of the speed (2026-12-15), so the release
-      # is built with the GCC 13 of the Ubuntu toolchain PPA.
-      - name: Install GCC 13
-        run: |
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-          sudo apt-get update -q
-          sudo apt-get install -y -q g++-13
       - name: Build
-        env:
-          CC: gcc-13
-          CXX: g++-13
         run: |
-          "$CXX" --version | head -1
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DIRODORI_STATIC_RUNTIME=ON
           cmake --build build -j4
       - name: Check
