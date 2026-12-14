@@ -27,15 +27,12 @@ thread_local Scratch<float> t_pre_row;
 
 namespace {
 
-// GCC's register allocator does not keep the loop-carried vpdpbusd accumulators in place and copies them with vmovdqa
-// in every iteration; a read-modify-write "+v" operand keeps all 24 where they are (idunafu, 2026-12-14).
-inline void dpbusd(__m512i & acc, __m512i u8_a, __m512i s8_b) {
-#if defined(__GNUC__) && !defined(__clang__)
-    asm("vpdpbusd %2, %1, %0" : "+v"(acc) : "v"(u8_a), "v"(s8_b));
-#else
-    acc = _mm512_dpbusd_epi32(acc, u8_a, s8_b);
-#endif
-}
+// vpdpbusd by its intrinsic. An inline asm with a "+v" operand, which GCC 14 ran 1.3% faster in the codec, made GCC
+// 11 (CI's, which builds the releases) keep all 24 accumulators on the stack, a load and a store around every
+// vpdpbusd: 0.1.6's release ran its int8 products at 0.44 of the speed, the whole worker at 0.6 of 0.1.5's on Muse and
+// the development machine. With the intrinsic, GCC 11, 12, 13 and 14 and clang 18 ran within 1.5% of each other
+// (development machine, 2026-12-15).
+inline void dpbusd(__m512i & acc, __m512i u8_a, __m512i s8_b) { acc = _mm512_dpbusd_epi32(acc, u8_a, s8_b); }
 
 template <Format F> void tile(const Product & p, int64_t r0, int64_t nr, int64_t t, const void * zeros) {
     const Packed & w = *p.w;

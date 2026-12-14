@@ -254,6 +254,15 @@ Build with `cmake -B build && cmake --build build -j`.
   0.1.5 runs 2.0 times as fast as 0.1.1 on the same VM, and as 0.1.3 does, as nothing between them changed the
   computation. One `say` of 0.1.5 with a sentence of 6.80 s of speech (its stages 3.3 s) then took 8.42, 8.46 and 6.26
   s from the command to the WAV file, the load included.
+- `bench/release-runs.py` of v0.1.6 by an agent on Muse (2026-12-15, AMD EPYC 9D25, booted 03:54:50, `--threads 2
+  --precision int8`, 142.5 s of speech, 2 rounds, steal under 1.1%, MemAvailable 819 MiB, Balloon 5.7 GiB): 0.1.5 at
+  RTFx 2.293 and 2.108, 0.1.6 at 1.363 and 1.344 (sampling 21.0 to 32.9 s, codec 39.3 to 69.6 s), the peak memory
+  1,829 to 1,383 MiB. The development machine gave the same with the two release archives (7.25 and 4.33 on two cores,
+  `taskset -c 0,1`), where its own build of 0.1.6 ran at 8.8: CI builds with GCC 11, on which the inline asm of
+  vpdpbusd kept the int8 tile's 24 accumulators on the stack, and every int8 product ran at 0.44 of the speed. With the
+  intrinsic, GCC 11 built as CI does ran at 8.76 at int8 (0.1.5's release 7.25) and 2.82 at f32 (2.63), the audio the
+  same byte for byte. Neither SMT siblings (`taskset -c 0,2`: 0.1.5 at 4.09, 0.1.6's own build at 4.83) nor the page
+  cache dropped every 0.5 s (no change) slowed 0.1.6 more than 0.1.5.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.

@@ -46,6 +46,14 @@ gh release view vX.Y.Z
 CI attests that it built the archive from the tag and makes a draft release with `irodori-cpu-X.Y.Z-linux-x64.tar.gz`
 and `SHA256SUMS`. If the run fails, fix the cause on main and release the next patch version; do not move the tag.
 
+Before asking, time the draft's binary, since CI's compiler is not the one the README's numbers were measured with:
+download its archive (`gh release download vX.Y.Z -p '*.tar.gz'`), copy it to the development machine, and run its
+worker and the previous release's through `bench/worker-bench.py` on the 20 sentences, alternately, at int8 and f32
+(`--threads 2`, pinned to two cores with `taskset -c 0,1`; a few minutes). It must run as fast as the README says,
+within a few percent, and not slower than the previous release unless a change meant it. 0.1.6 passed every other
+check and ran at 0.6 of 0.1.5's speed, as GCC 11 compiled its int8 tile badly; the release cannot change once
+published, so 0.1.7 replaced it.
+
 Then ask the maintainer to sign and publish it on their Mac, from this repository's folder:
 
 ```sh
