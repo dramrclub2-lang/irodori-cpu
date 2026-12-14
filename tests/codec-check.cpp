@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -76,9 +77,21 @@ int main(int argc, char ** argv) {
             // speech.cpp's decoder on the CPU in F32 reached 119 dB against these dumps (its irodori-codec-check).
             ok = ok && d.snr_db > bounds_for(kernels.precision, model).codec;
             t0 = std::chrono::steady_clock::now();
-            codec.decode(latent);
+            const std::vector<float> chunked = codec.decode(latent);
             const double seconds = seconds_since(t0), audio = (double) samples.size() / codec.sample_rate();
             std::printf("  decoded %.2f s of audio in %.3f s: %.3f s per second of audio\n", audio, seconds, seconds / audio);
+            // Without a stage to report, the decoder runs its last layers in time chunks, which must give the samples
+            // of the whole layers to the bit, the first frames of a sentence and its very short beginnings included.
+            for (const int64_t frames : {(int64_t) 1, (int64_t) 2, (int64_t) 7, xs.shape[1]}) {
+                if (frames > xs.shape[1]) continue;
+                const std::vector<float> part(latent.begin(), latent.begin() + frames * codec.latent_dim());
+                const bool all = frames == xs.shape[1];
+                const std::vector<float> whole = all ? samples : codec.decode(part, [](const std::string &, const float *, int64_t, int64_t) {});
+                const std::vector<float> pieces = all ? chunked : codec.decode(part);
+                const bool same = whole.size() == pieces.size() && std::memcmp(whole.data(), pieces.data(), whole.size() * sizeof(float)) == 0;
+                if (!same) std::printf("  the chunked decoder differs from the whole layers on %lld frames\n", (long long) frames);
+                ok = ok && same;
+            }
         }
         std::printf(ok ? "ok\n" : "FAILED\n");
         return ok ? 0 : 1;
