@@ -817,6 +817,14 @@ Run alternately with b449fce, 3 rounds each, the 20 sentences (152.0 s of speech
 A build on the machine slowed the third round of both `--low-memory` runs (RTFx 4.894 and 6.009); their medians are
 the lower of their other two rounds. The sampling's time did not move. GCC 11 and 13 gave the same audio byte for byte.
 
+Tried after it on the same boot and not kept, each alternately with it, 3 rounds, at int8 under the quota: a complex
+bin's product as three real ones (Gauss's), 47 C^2 a block where four take 62, ran at RTFx 7.659 where it ran 7.774,
+its products shorter and its rows rounded three times; and Fable's tile of 4 rows for a product's last rows (b9a4e36,
+which keeps the values) made every int8 product slower, RTFx 5.035 where 7.769, the DiT's products at 1,016 G
+operations a second on 2 threads where they ran 1,783. `bench/stage-profile.cpp` on one core (`taskset -c 0`) with the
+snake's sine replaced by a square (wrong values, timed only) took a decoder pass of 250 frames from 1,055 to 980 ms:
+the snakes hold 7% of the decoder, so a faster snake has little left to gain.
+
 ### The parts of `--precision` and the attention in BF16
 
 `--precision` takes the DiT's and the codec's precision first, then `,part=p` for each part set apart (`dit`, `codec`,
