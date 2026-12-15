@@ -90,7 +90,12 @@ int main(int argc, char ** argv) {
                 const std::vector<float> pieces = all ? chunked : codec.decode(part);
                 const bool same = whole.size() == pieces.size() && std::memcmp(whole.data(), pieces.data(), whole.size() * sizeof(float)) == 0;
                 if (!same) std::printf("  the chunked decoder differs from the whole layers on %lld frames\n", (long long) frames);
-                ok = ok && same;
+                // What it passes on as it decodes, in order, is what it returns.
+                std::vector<float> emitted;
+                codec.decode(part, nullptr, [&](const float * y, int64_t n) { emitted.insert(emitted.end(), y, y + n); });
+                const bool passed = emitted.size() == pieces.size() && std::memcmp(emitted.data(), pieces.data(), emitted.size() * sizeof(float)) == 0;
+                if (!passed) std::printf("  the samples passed on differ from those returned on %lld frames\n", (long long) frames);
+                ok = ok && same && passed;
             }
         }
         std::printf(ok ? "ok\n" : "FAILED\n");

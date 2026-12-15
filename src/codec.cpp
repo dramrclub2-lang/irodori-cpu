@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -121,7 +122,7 @@ void Codec::release_buffers() {
     });
 }
 
-std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage & stage) const {
+std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage & stage, const Emit & emit) const {
     if (latent.size() % latent_dim_ != 0) throw std::runtime_error("the latent is not whole frames");
     int64_t t = (int64_t) latent.size() / latent_dim_;
     if (t == 0) return {};
@@ -189,6 +190,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         std::vector<float> samples((size_t) t);
         snake_run(snake("codec.dec.out_snake"), out, x, x, samples.data());
         k_.tanh(samples.data(), t);
+        if (emit) emit(samples.data(), t);
         return samples;
     }
 
@@ -245,6 +247,13 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
 
     std::vector<float> samples((size_t) suffix_t);
     const float * base_x = x;
+    // The chunks are taken in order, so each is passed on once those before it are done, by the thread that finishes
+    // the last of them: a worker sends its first audio after the first chunks rather than the whole sentence, and the
+    // decoding waits for nothing.
+    const int64_t upsampled = suffix_t / t;
+    std::mutex emitting;
+    std::vector<char> done(emit ? (size_t) n_chunks : 0);
+    int64_t emitted = 0;
     parallel_for(n_chunks, [&](int64_t ch) {
         if (max_chunk_elems > t_chunk_cap) {
             for (auto & b : t_chunk_buf) b.reset(new float[(size_t) max_chunk_elems]);
@@ -293,6 +302,13 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         float * dst_samples = samples.data() + want_lo;
         std::memcpy(dst_samples, out_buf + (want_lo - cur_lo), (size_t) out_n * sizeof(float));
         k_.tanh(dst_samples, out_n);
+        if (!emit) return;
+        std::lock_guard<std::mutex> lock(emitting);
+        done[(size_t) ch] = 1;
+        for (; emitted < n_chunks && done[(size_t) emitted]; emitted++) {
+            const int64_t from = emitted * t / n_chunks * upsampled, to = (emitted + 1) * t / n_chunks * upsampled;
+            emit(samples.data() + from, to - from);
+        }
     });
     return samples;
 }

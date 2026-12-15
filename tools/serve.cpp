@@ -36,9 +36,9 @@ namespace {
 
 constexpr size_t kChunkSamples = 48000;
 
-std::vector<int16_t> pcm16(const std::vector<float> & samples) {
-    std::vector<int16_t> out(samples.size());
-    for (size_t i = 0; i < samples.size(); i++) out[i] = (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, samples[i])) * 32767.0f);
+std::vector<int16_t> pcm16(const float * samples, size_t n) {
+    std::vector<int16_t> out(n);
+    for (size_t i = 0; i < n; i++) out[i] = (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, samples[i])) * 32767.0f);
     return out;
 }
 
@@ -180,17 +180,22 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
             if (found == voices.end()) throw RequestError("invalid_argument", "no voice named " + std::get<std::string>(voice->second) + " was added", "voice");
             const uint64_t drawn = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
             const Request r = options.request(std::get<std::string>(*text), values, drawn);
-            const Synthesizer::Result result = synth.synthesize(r, found->second);
-            const std::vector<int16_t> pcm = pcm16(result.samples);
-            for (size_t at = 0, seq = 0; at < pcm.size(); at += kChunkSamples, seq++) {
-                const size_t n = std::min(kChunkSamples, pcm.size() - at);
-                say("{\"type\":\"chunk\",\"id\":" + json_string(id) + ",\"seq\":" + std::to_string(seq) + ",\"pcm\":\"" +
-                    base64(reinterpret_cast<const uint8_t *>(pcm.data() + at), n * 2) + "\"}");
-            }
+            // The audio goes out as the codec decodes it, a second at most to a line.
+            size_t seq = 0, sent = 0;
+            const auto send = [&](const float * samples, int64_t n) {
+                for (int64_t at = 0; at < n; at += (int64_t) kChunkSamples) {
+                    const size_t m = std::min(kChunkSamples, (size_t) (n - at));
+                    const std::vector<int16_t> pcm = pcm16(samples + at, m);
+                    say("{\"type\":\"chunk\",\"id\":" + json_string(id) + ",\"seq\":" + std::to_string(seq++) + ",\"pcm\":\"" +
+                        base64(reinterpret_cast<const uint8_t *>(pcm.data()), m * 2) + "\"}");
+                    sent += m;
+                }
+            };
+            const Synthesizer::Result result = synth.synthesize(r, found->second, send);
             char times[160];
             std::snprintf(times, sizeof times, ",\"frames\":%d,\"text_seconds\":%.3f,\"sampling_seconds\":%.3f,\"codec_seconds\":%.3f", result.frames,
                           result.text_seconds, result.sampling_seconds, result.codec_seconds);
-            say("{\"type\":\"end\",\"id\":" + json_string(id) + ",\"seed\":" + std::to_string(r.seed) + ",\"samples\":" + std::to_string(pcm.size()) +
+            say("{\"type\":\"end\",\"id\":" + json_string(id) + ",\"seed\":" + std::to_string(r.seed) + ",\"samples\":" + std::to_string(sent) +
                 ",\"stop\":\"complete\"" + times + stages_json(result.stages) + "}");
         } catch (const RequestError & e) {
             say(error_line(id, e.code, e.option, e.what()));

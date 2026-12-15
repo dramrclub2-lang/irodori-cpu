@@ -135,7 +135,7 @@ Voice Synthesizer::load_voice(const std::string & path) const {
     return voice_from_latent(std::vector<float>(t.f32(), t.f32() + t.elements()));
 }
 
-Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice) {
+Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice, const Audio & send) {
     // The request's settings, checked as speech.cpp's Synthesizer::check() checks them, before any work.
     const bool reference = voice.tokens > 0;
     if (r.guidance && meanflow()) throw std::logic_error("a MeanFlow model takes no guidance");
@@ -259,7 +259,16 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
     const int decoded = std::min(length.frames, (int) ((samples + codec_->hop() - 1) / codec_->hop()) + codec_->reach());
     x.resize((size_t) decoded * latent_dim_);
-    out.samples = codec_->decode(x);
+    int64_t sent = 0;
+    Codec::Emit emit;
+    if (send) {
+        emit = [&](const float * p, int64_t n) {
+            n = std::min(n, samples - sent);
+            if (n > 0) send(p, n);
+            sent += std::max<int64_t>(n, 0);
+        };
+    }
+    out.samples = codec_->decode(x, nullptr, emit);
     out.samples.resize((size_t) samples);
     if (low_memory_) {
         codec_->release_buffers();

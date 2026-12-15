@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -78,8 +79,14 @@ public:
         StageCounts stages;
     };
 
-    /** The speech of `r` in `voice`; a request the runtime would refuse throws RequestError naming the option. */
-    Result synthesize(const Request & r, const Voice & voice);
+    /** Called with the speech's samples in order as the codec decodes them, on any of the threads. */
+    using Audio = std::function<void(const float * samples, int64_t n)>;
+
+    /**
+     * The speech of `r` in `voice`; a request the runtime would refuse throws RequestError naming the option. `send`,
+     * when given, has the samples as they are decoded, before synthesize returns them all.
+     */
+    Result synthesize(const Request & r, const Voice & voice, const Audio & send = nullptr);
 
     bool low_memory() const { return low_memory_; }
     int sample_rate() const { return sample_rate_; }

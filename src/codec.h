@@ -19,8 +19,11 @@ public:
     /** Called with each stage's output, [T, C] time-major, for checks. */
     using Stage = std::function<void(const std::string & name, const float * x, int64_t t, int64_t c)>;
 
+    /** Called with the samples in order as they are decoded, on any of the threads; the pieces make up decode's result. */
+    using Emit = std::function<void(const float * samples, int64_t n)>;
+
     /** The samples of latent[frames, 32], decoded at once: frames * hop of them. One call at a time, as it keeps buffers. */
-    std::vector<float> decode(const std::vector<float> & latent, const Stage & stage = nullptr) const;
+    std::vector<float> decode(const std::vector<float> & latent, const Stage & stage = nullptr, const Emit & emit = nullptr) const;
 
     /** Frees the decoder's persistent buffers and per-thread chunk/kernel scratch. */
     void release_buffers();
