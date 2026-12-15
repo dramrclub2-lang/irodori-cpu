@@ -63,7 +63,8 @@ void configure_low_memory_allocator();
  */
 class Synthesizer {
 public:
-    Synthesizer(const Gguf & model, const Kernels & kernels, bool low_memory = false);
+    /** `kernels` the set, run f32 by the encoders and the duration predictor; the DiT and the codec at `p`. */
+    Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory = false);
 
     /** The voice of a voice file as `speech voice` writes it: a reference's latent, or a speaker condition itself. */
     Voice load_voice(const std::string & path) const;
@@ -112,6 +113,7 @@ private:
 
     const Gguf & m_;
     const Kernels & k_;
+    const Kernels dit_k_, codec_k_;
     bool low_memory_ = false;
     TextEncoder text_;
     mutable std::optional<SpeakerEncoder> speaker_;

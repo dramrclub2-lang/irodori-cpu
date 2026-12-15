@@ -372,6 +372,45 @@ void attention(const float * q, int64_t n_q, const KvSegment * segs, int n_segs,
     }
 }
 
+// attention with q (scaled), k, v and the softmax's weights rounded to BF16, as the AVX-512 set's vdpbf16ps takes them.
+void attention_bf16(const float * q, int64_t n_q, const KvSegment * segs, int n_segs, int64_t heads, int64_t head_dim,
+                    float scale, float * y) {
+    const int64_t width = heads * head_dim;
+    int64_t n_kv = 0;
+    for (int s = 0; s < n_segs; s++) n_kv += segs[s].len;
+    auto round = [](float x) { return bf16_value(bf16_bits(x)); };
+    std::vector<float> kb((size_t) (n_kv * head_dim)), vb((size_t) (n_kv * head_dim)), w((size_t) n_kv), qb((size_t) head_dim);
+    for (int64_t h = 0; h < heads; h++) {
+        int64_t pos = 0;
+        for (int s = 0; s < n_segs; s++) {
+            const KvSegment & seg = segs[s];
+            for (int64_t j = 0; j < seg.len; j++, pos++) {
+                for (int64_t e = 0; e < head_dim; e++) {
+                    kb[(size_t) (pos * head_dim + e)] = round(seg.k[j * width + h * head_dim + e] * seg.scale);
+                    vb[(size_t) (pos * head_dim + e)] = round(seg.v[j * width + h * head_dim + e] * seg.scale);
+                }
+            }
+        }
+        for (int64_t r = 0; r < n_q; r++) {
+            for (int64_t e = 0; e < head_dim; e++) qb[(size_t) e] = round(q[r * width + h * head_dim + e] * scale);
+            float most = -INFINITY;
+            for (int64_t j = 0; j < n_kv; j++) {
+                w[(size_t) j] = dot(qb.data(), &kb[(size_t) (j * head_dim)], head_dim);
+                most = std::max(most, w[(size_t) j]);
+            }
+            double sum = 0;
+            for (int64_t j = 0; j < n_kv; j++) sum += (w[(size_t) j] = round(std::exp(w[(size_t) j] - most)));
+            const float inv = (float) (1.0 / sum);
+            float * yr = y + r * width + h * head_dim;
+            for (int64_t e = 0; e < head_dim; e++) yr[e] = 0;
+            for (int64_t j = 0; j < n_kv; j++) {
+                for (int64_t e = 0; e < head_dim; e++) yr[e] += w[(size_t) j] * vb[(size_t) (j * head_dim + e)];
+            }
+            for (int64_t e = 0; e < head_dim; e++) yr[e] *= inv;
+        }
+    }
+}
+
 void swiglu(float * a, const float * b, int64_t n) {
     for (int64_t i = 0; i < n; i++) a[i] = a[i] / (1.0f + std::exp(-a[i])) * b[i];
 }
@@ -438,7 +477,7 @@ void add_gated(float * x, const float * d, const float * gate, int64_t rows, int
 const Kernels & plain_kernels() {
     static const Kernels k{"plain", Precision::F32, pack, conv1d, conv1d_spectral, linear_group, conv_transpose, snake, snake_conv1d,
                            snake_conv_transpose, residual_units, attention, swiglu, sigmoid_gate, tanh_op, rms_norm_modulate,
-                           qk_norm_rope, add_gated};
+                           qk_norm_rope, add_gated, nullptr, attention_bf16};
     return k;
 }
 

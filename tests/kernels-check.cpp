@@ -212,6 +212,37 @@ bool check_dit_ops(const Kernels & fast, const Kernels & plain) {
     return ok;
 }
 
+// The BF16 attention against the plain one, which rounds the same values, and against the float32 attention, from
+// which a wrong layout or pair would fall to a few dB.
+bool check_attention_bf16(const Kernels & fast, const Kernels & plain) {
+    if (!fast.attention_bf16 || !plain.attention_bf16) return true;
+    std::mt19937 g(13);
+    std::normal_distribution<float> unit(0.0f, 1.0f);
+    constexpr int64_t heads = 3;
+    bool ok = true;
+    for (int64_t dim : {32, 64}) {
+        const int64_t width = heads * dim, nq = 29, l0 = 7, l1 = 23, l2 = 18;
+        std::vector<float> q(nq * width), k0(l0 * width), v0(l0 * width), k1(l1 * width), v1(l1 * width), k2(l2 * width),
+            v2(l2 * width), y(q.size()), ref(q.size()), full(q.size());
+        for (auto * a : {&q, &k0, &v0, &k1, &v1, &k2, &v2}) {
+            for (float & x : *a) x = unit(g);
+        }
+        const KvSegment segs[3] = {{k0.data(), v0.data(), l0, 1.0f}, {k1.data(), v1.data(), l1, 0.75f}, {k2.data(), v2.data(), l2, 1.0f}};
+        const float scale = 1.0f / std::sqrt((float) dim);
+        for (int n_segs : {1, 3}) {
+            fast.attention_bf16(q.data(), nq, segs, n_segs, heads, dim, scale, y.data());
+            plain.attention_bf16(q.data(), nq, segs, n_segs, heads, dim, scale, ref.data());
+            plain.attention(q.data(), nq, segs, n_segs, heads, dim, scale, full.data());
+            const double d = snr(y, ref), f = snr(y, full);
+            const bool good = d >= 60 && f >= 30;
+            std::printf("attention bf16 dim %lld, %d segments %s %.1f dB from plain, %.1f dB from float32\n", (long long) dim, n_segs,
+                        good ? "ok    " : "FAILED", d, f);
+            ok = ok && good;
+        }
+    }
+    return ok;
+}
+
 bool check_attention(const Kernels & fast, const Kernels & plain) {
     std::mt19937 g(11);
     std::normal_distribution<float> unit(0.0f, 1.0f);
@@ -272,7 +303,7 @@ int main() {
     for (Precision p : {Precision::F32, Precision::BF16, Precision::Int8}) {
         Kernels fast;
         try {
-            fast = select_kernels(p, &why);
+            fast = select_kernels(Precisions{p, p, Precision::F32}, &why);
         } catch (const std::exception & e) {
             std::printf("%s: %s\n", precision_name(p), e.what());
             continue;
@@ -299,7 +330,7 @@ int main() {
             std::printf("tanh %s SNR %.1f dB\n", pass ? "ok" : "FAILED", dt);
         }
         if (p == Precision::F32) ok = check_dit_ops(fast, plain) && ok;
-        if (p == Precision::F32) ok = check_attention(fast, plain) && ok;
+        if (p == Precision::F32) ok = check_attention(fast, plain) && check_attention_bf16(fast, plain) && ok;
         ok = check_spectral(fast, plain, p) && ok;
         if (p == Precision::F32) {
             // Compact Format::Q8_0 linear layers: full tiles, tail tiles, out=1 (run_rows_out1), R=1, R=4, R=12, and linear_group.

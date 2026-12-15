@@ -231,7 +231,8 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
                 tokens += len;
             }
             count_macs(2.0 * s * tokens * dim_);
-            k_.attention(q.data() + start, s, segs, n_segs, heads_, head_dim, attention_scale, y.data() + start);
+            const auto attention = k_.attention_precision == Precision::BF16 ? k_.attention_bf16 : k_.attention;
+            attention(q.data() + start, s, segs, n_segs, heads_, head_dim, attention_scale, y.data() + start);
         }
         k_.sigmoid_gate(y.data(), g.data(), (int64_t) y.size());
         apply(b + "attn_o", y, q);

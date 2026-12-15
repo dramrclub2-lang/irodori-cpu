@@ -20,7 +20,7 @@ int main(int argc, char ** argv) {
     }
     set_threads(n);
     const char * why = nullptr;
-    const Kernels k = select_kernels(Precision::F32, &why);
+    const Kernels k = select_kernels(Precisions{}, &why);
     std::fprintf(stderr, "kernels: %s (%s), f32, %d threads\n", k.name, why, threads());
     constexpr int heads = 20, dim = 64, width = heads * dim, repeats = 75;
     std::mt19937 g(0);

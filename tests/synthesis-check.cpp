@@ -28,7 +28,7 @@ int main(int argc, char ** argv) {
         const Kernels kernels = kernels_from_env(&why);
         std::printf("kernels: %s (%s), %s, %d threads\n", kernels.name, why, precision_name(kernels.precision), threads());
         const Gguf model(argv[1]);
-        Synthesizer synth(model, kernels);
+        Synthesizer synth(model, kernels, precisions_from_env());
         const Options options(model, synth);
         bool ok = true;
         for (int a = 2; a < argc; a++) {

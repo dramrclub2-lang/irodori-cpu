@@ -72,8 +72,9 @@ void Synthesizer::ConditionCache::put(const std::string & key, CachedCondition v
     entries[key] = std::move(value);
 }
 
-Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, bool low_memory)
-    : m_(model), k_(kernels), low_memory_(low_memory), text_(model, kernels, low_memory) {
+Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory)
+    : m_(model), k_(kernels), dit_k_(kernels_at(kernels, p.dit, p.attention)), codec_k_(kernels_at(kernels, p.codec)),
+      low_memory_(low_memory), text_(model, kernels, low_memory) {
     sampler_config_ = read_sampler_config(m_);
     length_limits_ = read_length_limits(m_);
     sample_rate_ = (int) m_.u64("speech.sample_rate");
@@ -95,9 +96,9 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, bool low_m
     if (!m_.boolean("irodori-tts.duration.null_speaker")) throw std::runtime_error("the model has no null speaker, which the voice none speaks with");
     if (!low_memory_) {
         duration_.emplace(model, kernels);
-        dit_.emplace(model, kernels);
+        dit_.emplace(model, dit_k_);
         sampler_.emplace(*dit_, model);
-        codec_.emplace(model, kernels);
+        codec_.emplace(model, codec_k_);
     }
 }
 
@@ -231,7 +232,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     if (x.size() != n || draw.size() != m) throw std::runtime_error("the noise given does not have the length's frames, or its speaker noise the voice's size");
     if (guidance.speaker_noise) c.speaker_noise = speaker_noise(draw, voice.speaker);
     if (!dit_) {
-        dit_.emplace(m_, k_);
+        dit_.emplace(m_, dit_k_);
         sampler_.emplace(*dit_, m_);
     }
     const Dit::Prepared prepared = dit_->prepare(c);
@@ -255,7 +256,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     }
     t0 = std::chrono::steady_clock::now();
     scope.emplace(out.stages, Stage::Codec);
-    if (!codec_) codec_.emplace(m_, k_);
+    if (!codec_) codec_.emplace(m_, codec_k_);
     // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
     const int decoded = std::min(length.frames, (int) ((samples + codec_->hop() - 1) / codec_->hop()) + codec_->reach());
     x.resize((size_t) decoded * latent_dim_);

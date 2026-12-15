@@ -11,18 +11,36 @@
 namespace irodori {
 
 /**
- * What the matrix products of the DiT and the codec multiply, chosen once for a run (--precision); the text, caption
- * and speaker encoders and the duration predictor, a few percent of the time, always run f32. f32: the file's weights
- * as they are (F16 kept half, F32 the codec's), every product summed in float32. bf16: weights and each product's input
- * rounded to BF16, their products summed in float32. int8: weights and each product's input as int8 with a float32
- * scale for each row (an output channel of a tap, a frame of the input), each row's products summed as integers and
- * converted once; a Q8_0 file's blocks are read as values and rounded so. The attention, norms and activations stay
- * float32.
+ * What a part's matrix products multiply. f32: the file's weights as they are (F16 kept half, F32 the codec's), every
+ * product summed in float32. bf16: weights and each product's input rounded to BF16, their products summed in float32.
+ * int8: weights and each product's input as int8 with a float32 scale for each row (an output channel of a tap, a frame
+ * of the input), each row's products summed as integers and converted once; a Q8_0 file's blocks are read as values and
+ * rounded so. The norms and activations stay float32.
  */
 enum class Precision { F32, BF16, Int8 };
 
 const char * precision_name(Precision p);
 Precision parse_precision(const std::string & name);
+
+/**
+ * What each part of a run multiplies, chosen once (--precision): the DiT's and the codec's matrix products, and the
+ * DiT's attention (f32, or bf16: q, k, v and the softmax's weights rounded to BF16 for vdpbf16ps). The text, caption
+ * and speaker encoders and the duration predictor, a few percent of the time, run f32.
+ */
+struct Precisions {
+    Precision dit = Precision::F32;
+    Precision codec = Precision::F32;
+    Precision attention = Precision::F32;
+};
+
+/**
+ * `P[,PART=P]...`: P for the DiT's and the codec's products, then each part named set apart (dit, codec, attention).
+ * A part a precision does not fit, or one named twice, is refused.
+ */
+Precisions parse_precisions(const std::string & text);
+
+/** The text parse_precisions reads back: the DiT's precision, then each part that differs from it. */
+std::string precisions_name(const Precisions & p);
 
 // Q8_0 keeps once-per-sentence Q8_0 linear weights compact (transposed blocks on AVX-512, in-place on plain) and
 // dequantizes d * q directly in float32 on the fly.
@@ -166,17 +184,34 @@ struct Kernels {
 
     /** Frees the calling thread's scratch buffers; invoke on every active thread via parallel_each. */
     void (*release_scratch)() = nullptr;
+
+    /** attention with q, k, v and the softmax's weights rounded to BF16 for vdpbf16ps. */
+    void (*attention_bf16)(const float * q, int64_t n_q, const KvSegment * segs, int n_segs, int64_t heads,
+                           int64_t head_dim, float scale, float * y) = nullptr;
+
+    /** Which of attention and attention_bf16 the DiT runs (kernels_at()). */
+    Precision attention_precision = Precision::F32;
 };
 
 const Kernels & plain_kernels();
 
 /**
- * The fastest set this CPU runs at precision `p`, chosen once; `why` says which and why. A CPU with AVX-512 but without
- * the instruction the precision needs (AVX512_BF16, AVX512_VNNI) is refused rather than run slower.
+ * The fastest set this CPU runs every part of `p` on, chosen once; `why` says which and why. A CPU with AVX-512 but
+ * without an instruction a part needs (AVX512_BF16, AVX512_VNNI) is refused rather than run slower. Its products run at
+ * the DiT's precision; kernels_at() gives each part its own.
  */
-Kernels select_kernels(Precision p, const char ** why = nullptr);
+Kernels select_kernels(const Precisions & p, const char ** why = nullptr);
 
-/** The set the checks run: the plain one when IRODORI_KERNELS=plain, at the precision IRODORI_PRECISION names (f32). */
+/** The set for one part: its products at `products`, and the DiT's attention at `attention`. */
+Kernels kernels_at(const Kernels & set, Precision products, Precision attention = Precision::F32);
+
+/** What IRODORI_PRECISION names, in the form --precision takes; f32 when unset. */
+Precisions precisions_from_env();
+
+/**
+ * The set the checks run: the plain one when IRODORI_KERNELS=plain, the fastest otherwise, at the DiT's precision and
+ * attention IRODORI_PRECISION names.
+ */
 Kernels kernels_from_env(const char ** why = nullptr);
 
 void set_threads(int n);

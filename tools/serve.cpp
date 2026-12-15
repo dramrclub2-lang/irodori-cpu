@@ -1,14 +1,14 @@
 // The commands worker and say.
 //
-//   irodori-cpu worker MODEL [--add-voice NAME=FILE]... [--low-memory] [--threads N] [--precision f32|bf16|int8] [request options]
+//   irodori-cpu worker MODEL [--add-voice NAME=FILE]... [--low-memory] [--threads N] [--precision P[,PART=P]...] [request options]
 //   irodori-cpu say MODEL --text TEXT -o OUT.wav [--voice FILE|none] [--low-memory] [--threads N] [--precision P] [request options]
 //
 // The worker reads JSON Lines on stdin and answers on stdout as speech.cpp's `speech worker` does for synthesis: a
 // `ready` line, then for each {"type":"synthesize","id","text","voice",...options} its `chunk` lines (base64 of 16-bit
 // little-endian mono samples at the model's rate) and one `end` or `error`. The options are speech.cpp's, by its names
 // (src/options.cpp lists them); given as flags in kebab-case (--cfg-scale-text 4) they are the default of every
-// request. The voice files are those `speech voice` writes. --precision chooses what the matrix products multiply
-// (src/kernels.h); f32 by default. MODEL is a .gguf file or a model's name, fetched the first time (tools/models.h).
+// request. The voice files are those `speech voice` writes. --precision chooses what the DiT's and the codec's matrix
+// products multiply, f32|bf16|int8, f32 by default, then each part set apart (src/kernels.h's Precisions). MODEL is a .gguf file or a model's name, fetched the first time (tools/models.h).
 // Messages about the run go to stderr.
 
 #include <algorithm>
@@ -49,7 +49,7 @@ struct CommandLine {
     std::vector<std::pair<std::string, std::string>> flags;  // option name, its text ("" for a boolean alone)
     int threads = 0;
     bool low_memory = false;
-    Precision precision = Precision::F32;
+    Precisions precision;
 };
 
 CommandLine parse(int argc, char ** argv) {
@@ -80,7 +80,7 @@ CommandLine parse(int argc, char ** argv) {
         } else if (a == "--threads") {
             o.threads = std::stoi(value());
         } else if (a == "--precision") {
-            o.precision = parse_precision(value());
+            o.precision = parse_precisions(value());
         } else if (a == "--text") {
             o.text = value();
         } else if (a == "-o") {
@@ -231,10 +231,10 @@ int serve(int argc, char ** argv) {
         if (o.threads > 0) set_threads(o.threads);
         const char * why = nullptr;
         const Kernels kernels = select_kernels(o.precision, &why);
-        std::fprintf(stderr, "kernels: %s (%s), %s, %d threads%s\n", kernels.name, why, precision_name(kernels.precision), threads(),
+        std::fprintf(stderr, "kernels: %s (%s), %s, %d threads%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
                      o.low_memory ? ", low-memory" : "");
         const Gguf model(model_file(o.model));
-        Synthesizer synth(model, kernels, o.low_memory);
+        Synthesizer synth(model, kernels, o.precision, o.low_memory);
         const Options options(model, synth);
         return command == "worker" ? worker(o, synth, options, model) : say_command(o, synth, options);
     } catch (const std::exception & e) {

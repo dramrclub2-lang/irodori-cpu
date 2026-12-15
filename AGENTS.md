@@ -24,9 +24,14 @@ Muse. Earlier versions of the model are not read.
   (vdpbf16ps); `int8` both as int8 with a scale for each row (a weight's output channel and tap, an input's frame),
   each row's products summed as integers (vpdpbusd) and converted once. At every precision the codec's residual
   conv1 of up to 384 channels runs through 32-point DFTs, its bins computed once from the file's weights in float32
-  and multiplied as the precision multiplies (`src/kernels/spectral.h`). The
-  text, caption and speaker encoders and the duration predictor run f32 at every precision; the attention, norms and
-  activations are float32 throughout.
+  and multiplied as the precision multiplies (`src/kernels/spectral.h`). After the first value, `,part=p` sets a part
+  apart: `dit` and `codec` (their products) and `attention` (the DiT's: `f32`, the default, or `bf16`, q, k, v and the
+  softmax's weights rounded to BF16 for vdpbf16ps). The text, caption and speaker encoders and the duration predictor
+  run f32 at every precision; the norms and activations are float32 throughout.
+- Where a speed-up goes, decided with the user (2026-12-16): one that gives the same values, or keeps a precision
+  within its bounds (`tests/bounds.h`) and its CER, becomes the default and takes no option; one that rounds more than
+  a precision promises becomes a part of `--precision`; one that computes something else (fewer steps, branches
+  skipped) is an option of its own, by speech.cpp's name where it has one.
 - One binary runs both models and tells them apart by the file's keys (`irodori-tts.flow`,
   `irodori-tts.caption_condition`). It reads the F16 and Q8_0 GGUF files speech.cpp 0.16.0
   makes of them (`Irodori-TTS-1.3B-MF-v5-F16.gguf`, `Irodori-TTS-1.3B-v5-F16.gguf` and their Q8_0 files) with its own
@@ -811,6 +816,27 @@ Run alternately with b449fce, 3 rounds each, the 20 sentences (152.0 s of speech
 
 A build on the machine slowed the third round of both `--low-memory` runs (RTFx 4.894 and 6.009); their medians are
 the lower of their other two rounds. The sampling's time did not move. GCC 11 and 13 gave the same audio byte for byte.
+
+### The parts of `--precision` and the attention in BF16
+
+`--precision` takes the DiT's and the codec's precision first, then `,part=p` for each part set apart (`dit`, `codec`,
+`attention`): the user chose this form (2026-12-16), so that a speed-up that rounds more than a precision promises
+becomes a part and not a flag of its own. The first is the DiT's attention in BF16 (`attention=bf16`), which Astra,
+Gemini and Fable each proposed: q (with the attention's scale), k and v rounded to BF16, the scores summed by vdpbf16ps
+in pairs of dimensions, the softmax in float32, its weights rounded to BF16 and summed against v in pairs of keys, and
+divided by the sum of the rounded weights. The plain kernels round the same values; the two came 150 to 168 dB apart in
+`kernels-check`, and 50 to 52 dB from the float32 attention.
+
+`dit-check` at int8 with `attention=bf16` gave each step's velocity within 0.6 dB of the float32 attention's on
+v5-Small-MF and v5-Small, and every bound held, at bf16 too. `bench/cer.py` on v5-Small-MF at int8, seeds 1 to 14 (280
+takes, 8,442 characters): 162 errors (1.92%) with it and without it. 120 takes alone moved by 16 errors either way (77
+against 61 on seeds 3 to 8, 66 against 81 on seeds 9 to 14), as a changed trajectory reads each sentence as another
+take; one take that said 移動がスムーズです for 移動が少なくて済みます held 11 of them.
+
+Run alternately with the float32 attention (the same code behind a switch), 3 rounds each, the 20 sentences, on the
+development machine (booted 2026-12-15 19:58 UTC, steal 0%): at int8 under `CPUQuota=150%` with 2 threads RTFx 7.752
+to 7.926 (sampling 7.64 to 7.24 s), on 4 threads 11.074 to 11.406 (5.59 to 5.26 s); the peak memory did not move. With
+every part at its default the audio of f32, bf16 and int8 stayed the same byte for byte.
 
 ### Open questions
 
