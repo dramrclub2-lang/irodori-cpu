@@ -7,10 +7,10 @@
 モデルを読み終えると、`ready` の行を1つ書きます。
 
 ```json
-{"type":"ready","protocol":4,"defaults":{"steps":8},"model":{"name":"Irodori-TTS-v5-Small-MF","sample_rate":48000,"voices":["me","none"]}}
+{"type":"ready","protocol":4,"defaults":{"steps":8},"model":{"name":"Irodori-TTS-v5-Small-MF","sample_rate":48000,"voices":["me","none"],"low_memory":false}}
 ```
 
-`defaults` はコマンドラインで指定したリクエストのオプション、`voices` は使える声の名前です。モデルを読めなかったときやコマンドラインのオプションが受け付けられないときは、`ready` の代わりに `fatal` の行を書いて終わります。
+`defaults` はコマンドラインで指定したリクエストのオプション、`voices` は使える声の名前、`low_memory` は `--low-memory` を付けて起動したかどうかです。モデルを読めなかったときやコマンドラインのオプションが受け付けられないときは、`ready` の代わりに `fatal` の行を書いて終わります。
 
 ```json
 {"type":"fatal","error":{"code":"unsupported","option":"voice_caption","message":"..."}}
@@ -26,7 +26,7 @@
 
 ## 答え
 
-音声は `chunk` の行で、1秒分(48000サンプル)ずつ送ります。`pcm` は16ビット符号付き、リトルエンディアン、モノラルのサンプルを base64 にしたもので、サンプリングレートは `ready` の `sample_rate` です。
+音声は `chunk` の行で送ります。文全体のサンプリングが終わると、codec ができたところから順に、1行に1秒分(48000サンプル)まで入れて送ります。そのため、最初の音声は文全体ができる前に届きます。`pcm` は16ビット符号付き、リトルエンディアン、モノラルのサンプルを base64 にしたもので、サンプリングレートは `ready` の `sample_rate` です。
 
 ```json
 {"type":"chunk","id":"1","seq":0,"pcm":"..."}

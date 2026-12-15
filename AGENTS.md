@@ -8,7 +8,10 @@ Muse. Earlier versions of the model are not read.
 ## What it is for
 
 - Throughput, not latency: what counts is when a sentence, or the last of many, is done. Sentences are synthesized one
-  after another, each in one pass and decoded whole; nothing streams.
+  after another, each in one pass. The worker sends a sentence's audio as the codec's time chunks finish, in order, as
+  speech.cpp sends Irodori-TTS's windows, where it costs the throughput nothing; nothing comes before the sampling ends.
+- Memory is spent for speed: the weights are packed once and kept, with the buffers of the longest sentence so far.
+  `--low-memory` packs each stage's weights when it runs and frees them after, for those who need the memory more.
 - A voice is computed once: what the reference recording gives is kept in a voice file and reused for every sentence.
 - A text with v5's tags (`[笑い]` and the scoped ones) in the voice of a reference, or without one (voice `none`), with
   the style caption (`instructions`) on both models and the voice caption (`voice_caption`, for voice `none`) on
@@ -64,7 +67,8 @@ Muse. Earlier versions of the model are not read.
 - `src/options.*`: speech.cpp's request options, which of them a model takes, their ranges and the request they make;
   `src/error.h` the error a request is refused with.
 - `src/synthesizer.*`: a sentence to its samples: voice files, noise, the sampler, the tail cut and the codec, which
-  decodes only up to its reach past the cut.
+  decodes only up to its reach past the cut and passes its samples on as they are decoded; with `--low-memory`, each
+  stage built when it runs and freed after.
 - `src/codec.*`'s other half, `src/encoder.*`: the codec's encoder to its posterior mean, a reference to its latent, on
   the kernels in f32. `src/wav.*`, `src/resample.*` (speech.cpp's kaiser_best resampling) and `src/loudness.*`
   (BS.1770 as audiotools measures it) bring a recording to it, and `src/voice-file.*` writes the voice file as ggml's
@@ -102,13 +106,14 @@ Muse. Earlier versions of the model are not read.
 - `skills/`: the agent skills; `.claude/skills` and `.agents/skills` link to it.
 - `bench/`: measurements: `speechcpp-baseline.sh` (speech.cpp's worker on v5-Small-MF), `small-runs.sh` (v5-Small
   against speech.cpp's worker, and v5-Small-MF again), `muse-worker.sh` (this worker on Muse's VM),
-  `worker-bench.py` (a worker given one request after another, summing its stages), `timed.py` (wall time, peak memory and
+  `worker-bench.py` (a worker given one request after another, summing its stages, with each one's first audio and
+  its samples' SHA-256), `timed.py` (wall time, peak memory and
   steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks), `share.py` (each stage's share of them),
   `cer.py` (the CER of a worker's speech on speech-bench's sentences, heard by qwen3-asr-1.7b), `precision-runs.sh`
   (every precision's speed, memory and CER, at length), `readme-numbers.py` (the README's table in minutes: v5-Small's
   40 and 16 steps computed from a run of 8, the CER only when asked), `load-probe.py` (the disk's read speed and a worker's load and first
-  requests from a dropped page cache, a prefetched one and a warm one), `release-runs.py` (published releases'
-  workers on the same sentences, in turn), `stage-profile.cpp` (each operation's and shape's time in a warm DiT step
+  requests from a dropped page cache, a prefetched one and a warm one), `release-runs.py` (releases'
+  workers on the same sentences, in turn, a published one or CI's archive of main, with flags of their own), `stage-profile.cpp` (each operation's and shape's time in a warm DiT step
   or decoder pass) and `attention.cpp` (the DiT's attention alone).
 
 Build with `cmake -B build && cmake --build build -j`.
