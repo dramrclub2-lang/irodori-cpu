@@ -74,7 +74,6 @@ void Synthesizer::ConditionCache::put(const std::string & key, CachedCondition v
 
 Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, bool low_memory)
     : m_(model), k_(kernels), low_memory_(low_memory), text_(model, kernels, low_memory) {
-    if (low_memory_) configure_low_memory_allocator();
     sampler_config_ = read_sampler_config(m_);
     length_limits_ = read_length_limits(m_);
     sample_rate_ = (int) m_.u64("speech.sample_rate");
@@ -134,13 +133,6 @@ Voice Synthesizer::load_voice(const std::string & path) const {
     const Tensor & t = file.tensor("latent");
     if (t.ne[0] != latent_dim_) throw std::runtime_error(path + "'s latent does not fit the model");
     return voice_from_latent(std::vector<float>(t.f32(), t.f32() + t.elements()));
-}
-
-void Synthesizer::release_buffers() {
-    if (codec_) codec_->release_buffers();
-    else if (k_.release_scratch) parallel_each([&](int64_t) { k_.release_scratch(); });
-    if (dit_) dit_->release_buffers();
-    trim_memory();
 }
 
 Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice) {

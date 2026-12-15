@@ -81,9 +81,6 @@ public:
     /** The speech of `r` in `voice`; a request the runtime would refuse throws RequestError naming the option. */
     Result synthesize(const Request & r, const Voice & voice);
 
-    /** Frees persistent decoder/DiT work buffers and per-thread kernel scratch, and returns free heap pages to the OS. */
-    void release_buffers();
-
     bool low_memory() const { return low_memory_; }
     int sample_rate() const { return sample_rate_; }
     bool meanflow() const { return sampler_config_.meanflow; }
