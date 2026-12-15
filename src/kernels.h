@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "gguf.h"
+#include "pages.h"
 
 namespace irodori {
 
@@ -44,7 +45,7 @@ struct Packed {
     Format format = Format::F32;
     int64_t in = 0, out = 0, k = 0;
     const void * values = nullptr;  // into `store`, or into the file when the set reads it as it is
-    std::unique_ptr<uint8_t[]> store;
+    Pages<uint8_t> store;
     std::vector<float> scales;    // int8: a scale per output channel and tap
     std::vector<int32_t> sums;    // int8, AVX-512's layout: -128 times the sum of each such row's values
 };

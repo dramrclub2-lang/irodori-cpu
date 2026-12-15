@@ -39,6 +39,7 @@ add_library(irodori STATIC
     src/encoder.cpp
     src/voice-file.cpp
     src/parallel.cpp
+    src/pages.cpp
     src/kernels/dispatch.cpp
     src/kernels/plain.cpp
 )

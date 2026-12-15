@@ -275,7 +275,7 @@ void pack_q8(const Source & w, Packed & p) {
     const int64_t ot = tiles(w.out), nb = w.in / kQ8Block;
     const auto * src = static_cast<const Q8Block *>(w.data);
     const size_t tile_bytes = (size_t) nb * sizeof(Q8Panel);
-    p.store.reset(new uint8_t[(size_t) ot * tile_bytes]);
+    p.store = allocate_pages<uint8_t>((size_t) ot * tile_bytes);
     parallel_for(ot, [&](int64_t tile) {
         const int64_t first = tile * kCols, cols = std::min(kCols, w.out - first);
         auto * dst = reinterpret_cast<Q8Panel *>(p.store.get() + (size_t) tile * tile_bytes);
@@ -336,7 +336,7 @@ void pack(const Source & w, Format format, Packed & p) {
     if (format == Format::F32 && w.type != DType::F32) throw std::logic_error("an F32 weight is packed from F32 alone");
     const int64_t bytes = format == Format::F32 ? in * 4 : format == Format::F16 ? in * 2 : format == Format::BF16 ? in2 * 2 : padded;
     const size_t panel_bytes = (size_t) (col_tile * bytes);
-    p.store.reset(new uint8_t[w.k * ot * panel_bytes]);
+    p.store = allocate_pages<uint8_t>((size_t) (w.k * ot) * panel_bytes);
     if (format == Format::Int8) {
         p.scales.assign((size_t) (w.k * ot * kCols8), 0.0f);
         p.sums.assign(p.scales.size(), 0);

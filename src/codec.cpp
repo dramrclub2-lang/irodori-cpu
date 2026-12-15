@@ -17,7 +17,7 @@ namespace {
 
 constexpr int kResidualUnits = 3;
 
-thread_local std::unique_ptr<float[]> t_chunk_buf[2];
+thread_local Pages<float> t_chunk_buf[2];
 thread_local int64_t t_chunk_cap = 0;
 
 }  // namespace
@@ -140,7 +140,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     // 1.5 CPUs. They are kept between sentences and grown as needed: allocated for each, they were faulted in afresh, 5%
     // of the codec's time there (2026-12-13).
     if (most > kept_) {
-        for (auto & b : buffers_) b.reset(new float[(size_t) most]);
+        for (auto & b : buffers_) b = allocate_pages<float>((size_t) most);
         kept_ = most;
     }
     float * x = buffers_[0].get();
@@ -256,7 +256,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     int64_t emitted = 0;
     parallel_for(n_chunks, [&](int64_t ch) {
         if (max_chunk_elems > t_chunk_cap) {
-            for (auto & b : t_chunk_buf) b.reset(new float[(size_t) max_chunk_elems]);
+            for (auto & b : t_chunk_buf) b = allocate_pages<float>((size_t) max_chunk_elems);
             t_chunk_cap = max_chunk_elems;
         }
         float * ca = t_chunk_buf[0].get();

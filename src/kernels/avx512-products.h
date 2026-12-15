@@ -51,14 +51,14 @@ template <typename T> class Scratch {
 public:
     T * get(int64_t n) {
         if (n > size_) {
-            data_.reset(new T[(size_t) n]);
+            data_ = allocate_pages<T>((size_t) n);
             size_ = n;
         }
         return data_.get();
     }
 
 private:
-    std::unique_ptr<T[]> data_;
+    Pages<T> data_;
     int64_t size_ = 0;
 };
 

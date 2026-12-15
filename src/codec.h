@@ -58,7 +58,7 @@ private:
     std::vector<int64_t> halo_in_;  // halo needed in input frames of each block (and conv_out at rates_.size())
     std::map<std::string, Conv> convs_;
     std::map<std::string, SnakeParams> snakes_;
-    mutable std::unique_ptr<float[]> buffers_[2];  // decode's, [kept_] each
+    mutable Pages<float> buffers_[2];  // decode's, [kept_] each
     mutable int64_t kept_ = 0;
 };
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 #include "gguf.h"
@@ -55,7 +56,7 @@ void pack(const Source & w, Format format, Packed & p) {
     if (format == Format::F32) throw std::logic_error("an F32 weight is packed from F32 alone");
     std::vector<float> row((size_t) w.in);
     if (format == Format::F16 || format == Format::BF16) {
-        p.store.reset(new uint8_t[(size_t) (rows * w.in) * 2]);
+        p.store = allocate_pages<uint8_t>((size_t) (rows * w.in) * 2);
         uint16_t * dst = reinterpret_cast<uint16_t *>(p.store.get());
         for (int64_t r = 0; r < rows; r++) {
             source_row(w, r / w.out, r % w.out, row.data());
@@ -63,7 +64,8 @@ void pack(const Source & w, Format format, Packed & p) {
         }
     } else {
         const int64_t padded = blocks(w.in) * kBlock;
-        p.store.reset(new uint8_t[(size_t) (rows * padded)]());
+        p.store = allocate_pages<uint8_t>((size_t) (rows * padded));
+        std::memset(p.store.get(), 0, (size_t) (rows * padded));
         p.scales.resize((size_t) rows);
         int8_t * dst = reinterpret_cast<int8_t *>(p.store.get());
         for (int64_t r = 0; r < rows; r++) {
