@@ -8,6 +8,7 @@
 #include "gguf.h"
 #include "kernels.h"
 #include "numeric.h"
+#include "spectral.h"
 
 namespace irodori {
 
@@ -38,6 +39,7 @@ void source_row(const Source & w, int64_t tap, int64_t o, float * row) {
 }
 
 int64_t blocks(int64_t in) { return (in + kBlock - 1) / kBlock; }
+int64_t blocks_of(int64_t in) { return blocks(in) * kBlock; }
 
 // The file's layout, [tap][out][in], read in place for F32 and F16 weights; F16 from Q8_0, BF16 and int8 copied so,
 // int8's rows padded with zeros to whole blocks, a scale each.
@@ -154,6 +156,107 @@ void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, in
     }
 }
 
+// spectral::Fft's operations on one value, as the AVX-512 kernels take them on each lane.
+struct Scalar {
+    using V = float;
+    static float add(float a, float b) { return a + b; }
+    static float sub(float a, float b) { return a - b; }
+    static float mul(float a, float b) { return a * b; }
+    static float fmadd(float a, float b, float c) { return std::fma(a, b, c); }
+    static float fmsub(float a, float b, float c) { return std::fma(a, b, -c); }
+    static float neg(float a) { return -a; }
+    static float set(float v) { return v; }
+};
+
+void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y) {
+    using namespace spectral;
+    using Fft = spectral::Fft<Scalar>;
+    const int64_t c = bins[0].in, d = dilation;
+    const Format format = bins[0].format;
+    if ((format != Format::F32 && format != Format::BF16 && format != Format::Int8) || bins[1].in != 2 * c || bins[1].out != c) {
+        throw std::logic_error("a spectral convolution is packed F32, BF16 or int8");
+    }
+    const Blocks blocks{t, d};
+    std::vector<float> local((size_t) (kBins * 2 * c)), yr((size_t) (kBins * c)), yi((size_t) (kBins * c));
+    std::vector<int8_t> q((size_t) (2 * c)), rows[2] = {std::vector<int8_t>((size_t) (2 * c)), std::vector<int8_t>((size_t) (2 * c))};
+    std::vector<float> v((size_t) (2 * c)), vrows[2] = {std::vector<float>((size_t) (2 * c)), std::vector<float>((size_t) (2 * c))};
+    for (int64_t p = 0; p < d; p++) {
+        const int64_t frames = blocks.frames(p);
+        for (int64_t s0 = 0; s0 < frames; s0 += kStep) {
+            for (int64_t ch = 0; ch < c; ch++) {
+                float u[kSize], ur[kBins], ui[kBins];
+                for (int n = 0; n < kSize; n++) {
+                    const int64_t s = s0 - kReach + n;
+                    u[n] = s >= 0 && s < frames ? x[(s * d + p) * c + ch] : 0.0f;
+                }
+                Fft::forward(u, ur, ui);
+                for (int b = 0; b < kBins; b++) {
+                    local[(size_t) (b * 2 * c + ch)] = ur[b];
+                    if (!is_real(b)) local[(size_t) (b * 2 * c + c + ch)] = ui[b];
+                }
+            }
+            for (int b = 0; b < kBins; b++) {
+                const Packed & w = bins[b];
+                const int64_t in = w.in, padded = blocks_of(in);
+                if (format != Format::Int8) {
+                    // The values as the product takes them, BF16 rounded, and a complex bin's rows [Ur, -Ui], [Ui, Ur].
+                    for (int64_t i = 0; i < in; i++) {
+                        const float x = local[(size_t) (b * 2 * c + i)];
+                        v[(size_t) i] = format == Format::BF16 ? bf16_value(bf16_bits(x)) : x;
+                    }
+                    for (int64_t i = 0; i < c && !is_real(b); i++) {
+                        vrows[0][(size_t) i] = v[(size_t) i];
+                        vrows[0][(size_t) (c + i)] = -v[(size_t) (c + i)];
+                        vrows[1][(size_t) i] = v[(size_t) (c + i)];
+                        vrows[1][(size_t) (c + i)] = v[(size_t) i];
+                    }
+                    std::vector<float> wrow((size_t) in);
+                    for (int64_t o = 0; o < c; o++) {
+                        const float * wr;
+                        if (format == Format::F32) {
+                            wr = static_cast<const float *>(w.values) + o * in;
+                        } else {
+                            const uint16_t * h = static_cast<const uint16_t *>(w.values) + o * in;
+                            for (int64_t i = 0; i < in; i++) wrow[(size_t) i] = bf16_value(h[i]);
+                            wr = wrow.data();
+                        }
+                        yr[(size_t) (b * c + o)] = 0.0f + dot(wr, is_real(b) ? v.data() : vrows[0].data(), in);
+                        if (!is_real(b)) yi[(size_t) (b * c + o)] = 0.0f + dot(wr, vrows[1].data(), in);
+                    }
+                    continue;
+                }
+                const float scale = quantize(&local[(size_t) (b * 2 * c)], in, q.data());
+                // A complex bin's two rows, [Ur, -Ui] for Yr and [Ui, Ur] for Yi.
+                for (int64_t i = 0; i < c && !is_real(b); i++) {
+                    rows[0][(size_t) i] = q[(size_t) i];
+                    rows[0][(size_t) (c + i)] = (int8_t) -q[(size_t) (c + i)];
+                    rows[1][(size_t) i] = q[(size_t) (c + i)];
+                    rows[1][(size_t) (c + i)] = q[(size_t) i];
+                }
+                for (int64_t o = 0; o < c; o++) {
+                    const int8_t * wq = static_cast<const int8_t *>(w.values) + o * padded;
+                    for (int part = 0; part < (is_real(b) ? 1 : 2); part++) {
+                        const int8_t * xq = is_real(b) ? q.data() : rows[part].data();
+                        int32_t sum = 0;
+                        for (int64_t i = 0; i < in; i++) sum += (int32_t) xq[i] * wq[i];
+                        (part ? yi : yr)[(size_t) (b * c + o)] = std::fma((float) sum, w.scales[(size_t) o] * scale, 0.0f);
+                    }
+                }
+            }
+            const int64_t outputs = std::min<int64_t>(kStep, frames - s0);
+            for (int64_t ch = 0; ch < c; ch++) {
+                float br[kBins], bi[kBins], v[kSize];
+                for (int b = 0; b < kBins; b++) {
+                    br[b] = yr[(size_t) (b * c + ch)];
+                    bi[b] = is_real(b) ? 0.0f : yi[(size_t) (b * c + ch)];
+                }
+                Fft::inverse(br, bi, v);
+                for (int64_t m = 0; m < outputs; m++) y[((s0 + m) * d + p) * c + ch] = v[m] + bias[ch];
+            }
+        }
+    }
+}
+
 void rms_norm_modulate(const float * x, int64_t rows, int64_t dim, float eps, const float * shift, const float * scale, float * y);
 
 void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work) {
@@ -213,8 +316,13 @@ void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * w
 float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work) {
     for (int j = 0; j < n; j++) {
         const ResidualUnit & u = us[j];
-        std::vector<float> h((size_t) (t * u.conv1->out)), a((size_t) (t * u.conv2->out));
-        snake_conv1d(x, t, u.snake1, work, *u.conv1, u.bias1, u.dilation, h.data());
+        std::vector<float> h((size_t) (t * u.conv2->in)), a((size_t) (t * u.conv2->out));
+        if (u.spectrum) {
+            snake(x, work, t, u.conv2->in, u.snake1.alpha, u.snake1.inv_alpha);
+            conv1d_spectral(work, t, u.spectrum, u.bias1, u.dilation, h.data());
+        } else {
+            snake_conv1d(x, t, u.snake1, work, *u.conv1, u.bias1, u.dilation, h.data());
+        }
         snake_conv1d(h.data(), t, u.snake2, h.data(), *u.conv2, u.bias2, 1, a.data());
         for (size_t i = 0; i < a.size(); i++) x[i] += a[i];
     }
@@ -328,7 +436,7 @@ void add_gated(float * x, const float * d, const float * gate, int64_t rows, int
 }  // namespace
 
 const Kernels & plain_kernels() {
-    static const Kernels k{"plain", Precision::F32, pack, conv1d, linear_group, conv_transpose, snake, snake_conv1d,
+    static const Kernels k{"plain", Precision::F32, pack, conv1d, conv1d_spectral, linear_group, conv_transpose, snake, snake_conv1d,
                            snake_conv_transpose, residual_units, attention, swiglu, sigmoid_gate, tanh_op, rms_norm_modulate,
                            qk_norm_rope, add_gated};
     return k;

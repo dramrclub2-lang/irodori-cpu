@@ -235,6 +235,13 @@ void release_codec_scratch() {
 
 float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work) {
     if (n == 0) return x;
+    if (us[0].spectrum) {
+        for (int j = 0; j < n; j++) {
+            if (!us[j].spectrum) throw std::logic_error("a block's residual units run all through the DFT or none");
+            spectral_unit(x, t, us[j]);
+        }
+        return x;
+    }
     if (!rounds_input(*us[0].conv1)) {
         // Keep x intact until every thread has read its neighbours.
         for (int j = 0; j < n; j++) {

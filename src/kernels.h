@@ -65,6 +65,7 @@ struct ResidualUnit {
     Snake snake2;
     const Packed * conv2;
     const float * bias2;
+    const Packed * spectrum = nullptr;  // conv1's spectral::kBins bins (kernels/spectral.h) when it runs through the DFT
 };
 
 /** One output of a group of linear layers sharing the same input rows. */
@@ -101,6 +102,9 @@ struct Kernels {
     /** y[T, out] = conv1d(x[T, in]) + bias, width k, dilation d, zero padding (k - 1) d / 2 on each side; k = 1 is a linear layer. */
     void (*conv1d)(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y);
 
+    /** conv1d of width 7 from C channels to C, its taps' DFT packed in spectral::kBins bins (kernels/spectral.h). */
+    void (*conv1d_spectral)(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y);
+
     /**
      * y_i[T, out_i] = x[T, in] W_i^T + bias_i for i < n, sharing one input rounding pass and one parallel dispatch.
      * When `mod` is non-null, RMSNorm + modulation is applied first: in float32 into `work` [T, in] (if provided),
@@ -125,8 +129,9 @@ struct Kernels {
                                  const float * bias, int64_t stride, float * y);
 
     /**
-     * n residual units on x[T, C], with the same values as their snake_conv1d's and sums. The two buffers are
-     * distinct. Returns the one holding the result, x or work.
+     * n residual units on x[T, C], with the same values as their snake_conv1d's and sums, or with a spectrum their
+     * snake's, conv1d_spectral's, snake_conv1d's and sums. The two buffers are distinct. Returns the one holding the
+     * result, x or work.
      */
     float * (*residual_units)(float * x, int64_t t, const ResidualUnit * units, int n, float * work);
 

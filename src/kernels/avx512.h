@@ -30,6 +30,7 @@ inline int64_t even(int64_t in) { return (in + 1) / 2 * 2; }
 void pack(const Source & w, Format format, Packed & p);
 
 void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y);
+void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y);
 void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work);
 void conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y);
 void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha);
@@ -41,6 +42,7 @@ float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, flo
 void rms_norm_modulate(const float * x, int64_t rows, int64_t dim, float eps, const float * shift, const float * scale, float * y);
 void release_products_scratch();
 void release_codec_scratch();
+void release_spectral_scratch();
 void release_pack_scratch();
 
 inline __mmask16 lanes(int64_t n) { return n >= 16 ? (__mmask16) 0xffff : n <= 0 ? (__mmask16) 0 : (__mmask16) ((1u << n) - 1); }

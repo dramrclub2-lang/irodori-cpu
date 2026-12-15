@@ -172,6 +172,13 @@ void run_rows_out1(const Product & p, int64_t r_begin, int64_t r_end, const void
 /** The products, shared out to the threads by rows and output tiles. */
 void run(const std::vector<Product> & ps);
 
+/**
+ * A residual unit whose conv1 runs through the DFT (avx512-spectral.cpp), in place: each group of blocks of a phase
+ * reads its input frames as their snakes and writes its sums, so a group's neighbours read the frames beyond it from
+ * copies taken before any is written.
+ */
+void spectral_unit(float * x, int64_t t, const ResidualUnit & u);
+
 /** conv1d's product: output row r of tap j reads input row r + j d - (k - 1) d / 2, zero beyond the input. */
 Product convolution(const Input & in, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y);
 

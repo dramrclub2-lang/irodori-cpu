@@ -351,6 +351,7 @@ void release_scratch() {
     std::vector<float>().swap(t_attn_s);
     avx512::release_products_scratch();
     avx512::release_codec_scratch();
+    avx512::release_spectral_scratch();
     avx512::release_pack_scratch();
 }
 
@@ -387,7 +388,7 @@ void rms_norm_modulate(const float * x, int64_t rows, int64_t dim, float eps, co
 }  // namespace avx512
 
 const Kernels & avx512_kernels() {
-    static const Kernels k{"avx512", Precision::F32, avx512::pack, avx512::conv1d, avx512::linear_group,
+    static const Kernels k{"avx512", Precision::F32, avx512::pack, avx512::conv1d, avx512::conv1d_spectral, avx512::linear_group,
                            avx512::conv_transpose, avx512::snake, avx512::snake_conv1d, avx512::snake_conv_transpose,
                            avx512::residual_units, attention, swiglu, sigmoid_gate, tanh_op, avx512::rms_norm_modulate,
                            qk_norm_rope, add_gated, release_scratch};

@@ -45,7 +45,7 @@ add_library(irodori STATIC
 )
 # Only the ISA's own files are built for it; the rest runs on any CPU of the architecture.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    set(AVX512_SOURCES src/kernels/avx512.cpp src/kernels/avx512-products.cpp src/kernels/avx512-codec.cpp src/kernels/avx512-pack.cpp)
+    set(AVX512_SOURCES src/kernels/avx512.cpp src/kernels/avx512-products.cpp src/kernels/avx512-codec.cpp src/kernels/avx512-pack.cpp src/kernels/avx512-spectral.cpp)
     target_sources(irodori PRIVATE ${AVX512_SOURCES})
     set_source_files_properties(${AVX512_SOURCES} PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mavx512vnni;-mfma")
 endif()

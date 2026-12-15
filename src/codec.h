@@ -37,7 +37,9 @@ public:
 
 private:
     struct Conv {
-        Packed w;
+        Packed w;  // its format and shape alone when the spectrum holds it
+        std::vector<Packed> spectrum;
+        std::vector<std::vector<float>> spectrum_values;  // the bins' values, where a set reads them in place
         std::vector<float> bias;
         int64_t in, out, k;
     };
@@ -45,7 +47,8 @@ private:
         std::vector<float> alpha, inv_alpha;
     };
 
-    void add_conv(const std::string & name);
+    void add_conv(const std::string & name, bool residual = false);
+    double conv1_macs(const Conv & c, int64_t t, int64_t dilation) const;
     void add_snake(const std::string & name);
     const Conv & conv(const std::string & name) const;
     Snake snake(const std::string & name) const;

@@ -22,7 +22,9 @@ Muse. Earlier versions of the model are not read.
 - `--precision` chooses what the DiT's and the codec's matrix products multiply, once for a run: `f32` (the default)
   the file's weights as they are, summed in float32; `bf16` weights and each product's input rounded to BF16
   (vdpbf16ps); `int8` both as int8 with a scale for each row (a weight's output channel and tap, an input's frame),
-  each row's products summed as integers (vpdpbusd) and converted once. The
+  each row's products summed as integers (vpdpbusd) and converted once. At every precision the codec's residual
+  conv1 of up to 384 channels runs through 32-point DFTs, its bins computed once from the file's weights in float32
+  and multiplied as the precision multiplies (`src/kernels/spectral.h`). The
   text, caption and speaker encoders and the duration predictor run f32 at every precision; the attention, norms and
   activations are float32 throughout.
 - One binary runs both models and tells them apart by the file's keys (`irodori-tts.flow`,
@@ -45,8 +47,10 @@ Muse. Earlier versions of the model are not read.
 - `src/kernels.h`: the interface every ISA's kernels fill, the precisions and the packed weight;
   `src/kernels/plain.cpp` the plain ones; `src/kernels/avx512-products.cpp` the AVX-512 matrix products of every
   format and the grouped linear layers, `src/kernels/avx512-codec.cpp` the codec's fused residual units and its
-  single-channel conv_out, `src/kernels/avx512-products.h` what the two share, `src/kernels/avx512-pack.cpp` the
-  packing of their weights and `src/kernels/avx512.cpp` the rest (the attention, the DiT's norms and RoPE, tanh);
+  single-channel conv_out, `src/kernels/avx512-spectral.cpp` the residual units whose conv1 runs through DFTs,
+  `src/kernels/avx512-products.h` what they share, `src/kernels/avx512-pack.cpp` the packing of their weights and
+  `src/kernels/avx512.cpp` the rest (the attention, the DiT's norms and RoPE, tanh); `src/kernels/spectral.h` the
+  DFTs and the bins' weights, which the plain and AVX-512 sets share, so that they compute the same values;
   `src/kernels/dispatch.cpp` the choice of a set for the CPU and the
   precision. `src/numeric.h`: the rounding to half precision and BF16 and the int8 quantization that every set shares,
   so that the plain kernels multiply the same values.
@@ -757,6 +761,57 @@ was the same byte for byte. `GLIBC_TUNABLES=glibc.malloc.hugetlb=1`, which asks 
 glibc maps, ran `--low-memory` at 5.665 in 2 rounds, so the DiT's and the text encoder's buffers would gain a little
 more. idunafu's earlier trial (above) had gained 0.4%. Whether Muse's kernel gives huge pages is not known.
 
+### The codec's conv1 through DFTs
+
+The residual units' conv1 (width 7, dilation 1, 3 and 9) holds 74.6% of the codec's multiply-adds. Astra, Gemini and
+Fable, asked for ideas apart (2026-12-16), each put first running it through short DFTs (overlap-save): each phase of
+the dilation is cut into blocks of 32 frames that overlap by 6 and give 26 outputs, and a block takes one product per
+bin, C^2 for bins 0 and 16 and 4 C^2 for each of the 15 complex ones, 62 C^2 where the taps take 182 C^2. A DFT does
+not grow the rounding as Winograd's transforms do. One core of the development machine (`taskset -c 0`, 1 thread) ran
+a convolution this way at int8 2.22 times as fast at 768 channels, 1.93 at 384, 1.9 to 2.0 at 192 and 1.6 at 96, its
+error 0.5 to 0.7 dB above the direct one's; at f32 2.09 to 2.45 times as fast, 126 to 132 dB from a float64 product
+where the direct one gave 123 to 127.
+
+A residual unit now runs in place, a group of 16 blocks of a phase at a time on each thread: its frames are read as
+their snakes, transformed 16 channels at once, rounded as the precision rounds a product's input, multiplied bin by
+bin over the group's rows, transformed back, and passed through snake2, conv2 and the sum. The bins hold 32 C^2 values,
+computed once in float32 from the file's weights. The plain and AVX-512 sets share the transforms (`spectral::Fft`)
+and agree to the bit at int8. A unit takes its blocks from the start of each call, so the chunked decoder no longer
+gives the whole layers' samples to the bit; its chunks now follow from the sentence alone, so the audio is the same on
+any number of threads. blk.0's 768 channels stay direct: at int8 they ran 1.8% faster (RTFx 7.737 to 7.875 under the
+quota) for a peak 41 MiB higher (897 to 938 MiB), and at f32 their bins would take about 200 MiB more.
+
+`codec-check` on the 7 dumps (mf-hai, mf-weather, mf-long, mf-noref-short, noise-kv, ref-tags, full-steps), the
+samples against the official ones; the chunked samples came within 0.2 dB of them:
+
+| Precision | Direct | Through DFTs |
+|---|---|---|
+| f32 | 107.1 (noise-kv), 113.9 to 117.4 dB | 107.6 (noise-kv), 114.2 to 117.7 dB |
+| bf16 | 39.6 (noise-kv), 46.9 to 48.5 dB | 39.5 (noise-kv), 46.6 to 48.2 dB |
+| int8 | 23.2 (noise-kv), 31.0 to 33.6 dB | 22.8 (noise-kv), 30.7 to 33.3 dB |
+
+`bench/cer.py` at int8, v5-Small-MF's Q8_0 file: seeds 1 and 2 gave 20 errors (1.66%) where the direct conv1 gave 15
+(1.24%), two takes apart (one dropped the word "strict", 6 errors); seeds 3 to 8 gave 61 (1.69%) where it gave 68
+(1.88%). Over the 160 takes (4,824 characters) 81 errors against 83, the same speech. f32's and bf16's CER were not
+measured, as their samples moved by less than int8's.
+
+Run alternately with b449fce, 3 rounds each, the 20 sentences (152.0 s of speech), on the development machine (booted
+2026-12-15 19:58 UTC, steal 0%), the same code behind a switch for f32 and bf16; the rounds of each build were within
+0.5%:
+
+| Run | RTFx before | RTFx after | Codec before | Codec after | Peak memory before / after |
+|---|---|---|---|---|---|
+| int8, Q8_0 file, under `CPUQuota=150%`, 2 threads | 6.552 | 7.820 | 14.58 s | 10.81 s | 903 / 892 MiB |
+| int8, same, built with GCC 11 as CI builds | 6.506 | 7.772 | 14.69 s | 10.87 s | 903 / 897 MiB |
+| int8, same, `--low-memory` | 5.541 | 6.252 | 15.26 s | 11.98 s | 432 / 432 MiB |
+| int8, 4 threads | 9.349 | 11.160 | | | |
+| bf16, F16 file, under `CPUQuota=150%`, 2 threads | 3.886 | 4.699 | 24.60 s | 17.81 s | 1,586 / 1,562 MiB |
+| f32, F16 file, same | 2.086 | 2.607 | 47.27 s | 32.82 s | 1,693 / 1,702 MiB |
+| f32, F16 file, 4 threads | 2.839 | 3.573 | 34.54 s | 23.55 s | 1,706 / 1,723 MiB |
+
+A build on the machine slowed the third round of both `--low-memory` runs (RTFx 4.894 and 6.009); their medians are
+the lower of their other two rounds. The sampling's time did not move. GCC 11 and 13 gave the same audio byte for byte.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
@@ -766,7 +821,7 @@ more. idunafu's earlier trial (above) had gained 0.4%. Whether Muse's kernel giv
   development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and reads memory at about 0.4 of that
   machine's core (the probe above), so a gain there carries over. 0.1.7 ran 1.20 times as fast as 0.1.5 there (above),
   as on the development machine. Its products run near vpdpbusd's peak, so what is left is less work: fewer steps, or a
-  smaller codec.
+  smaller codec; the codec's conv1 through DFTs (above) is a first step, not yet measured on Muse.
 - On Muse a load from disk takes the bytes it packs (about 1.04 GB) over the disk's speed: about 6 s in its burst and
   13 to 21 s at its 55 MB/s after it, and the balloon leaves no room to keep the file cached; fewer bytes are what
   would make it faster. The embedding rows are read alone since 14339e6, not yet measured on Muse. Why one `say` of

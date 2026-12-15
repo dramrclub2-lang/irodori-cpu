@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "kernels/spectral.h"
 #include "parallel.h"
 #include "stages.h"
 
@@ -42,7 +43,7 @@ Codec::Codec(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernel
         for (int j = 0; j < kResidualUnits; j++) {
             const std::string res = blk + ".res." + std::to_string(j);
             add_snake(res + ".snake1");
-            add_conv(res + ".conv1");
+            add_conv(res + ".conv1", true);
             add_snake(res + ".snake2");
             add_conv(res + ".conv2");
         }
@@ -87,7 +88,7 @@ void Codec::add_snake(const std::string & name) {
     snakes_.emplace(name, SnakeParams{{a, a + alpha.elements()}, {ia, ia + inv.elements()}});
 }
 
-void Codec::add_conv(const std::string & name) {
+void Codec::add_conv(const std::string & name, bool residual) {
     const Tensor & w = m_.tensor(name + ".weight");
     if (w.ne.size() != 3) throw std::runtime_error(name + ".weight is not [in, out, k]");
     Conv & c = convs_[name];
@@ -97,8 +98,40 @@ void Codec::add_conv(const std::string & name) {
     const Tensor & bias = m_.tensor(name + ".bias");
     const float * b = bias.f32();
     c.bias.assign(b, b + bias.elements());
-    k_.pack({w.type, w.data, c.in, c.out, c.k}, format_for(k_.precision, w.type, name + ".weight"), c.w);
+    const Format format = format_for(k_.precision, w.type, name + ".weight");
+    // A residual unit's conv1 runs through the DFT (kernels/spectral.h). Its bins hold 32 C^2 values where the taps
+    // hold 7 C^2: at int8 blk.0's 768 channels too ran the 20 sentences 1.8% faster (RTFx 7.737 to 7.875 under 1.5
+    // CPUs with 2 threads) for a peak 41 MiB higher (897 to 938 MiB), and at f32 its bins would take about 200 MiB
+    // more, so it stays direct (2026-12-16).
+    constexpr int64_t spectral_most = 384;
+    if (residual && c.k == spectral::kWidth && c.in == c.out && c.in % 16 == 0 && c.in <= spectral_most) {
+        std::vector<std::vector<float>> bins = spectral::weights({w.type, w.data, c.in, c.out, c.k});
+        const Format bins_format = format_for(k_.precision, DType::F32, name + ".weight");
+        c.spectrum.resize(spectral::kBins);
+        bool in_place = false;
+        for (int i = 0; i < spectral::kBins; i++) {
+            const int64_t in = spectral::is_real(i) ? c.in : 2 * c.in;
+            k_.pack({DType::F32, bins[(size_t) i].data(), in, c.out, 1}, bins_format, c.spectrum[(size_t) i]);
+            in_place = in_place || c.spectrum[(size_t) i].values == bins[(size_t) i].data();
+        }
+        if (in_place) c.spectrum_values = std::move(bins);
+        c.w.format = format;
+        c.w.in = c.in;
+        c.w.out = c.out;
+        c.w.k = c.k;
+        m_.release(w);
+        return;
+    }
+    k_.pack({w.type, w.data, c.in, c.out, c.k}, format, c.w);
     if (c.w.values != w.data) m_.release(w);
+}
+
+double Codec::conv1_macs(const Conv & c, int64_t t, int64_t dilation) const {
+    if (c.spectrum.empty()) return (double) t * c.in * c.out * c.k;
+    const spectral::Blocks blocks{t, dilation};
+    int64_t n = 0;
+    for (int64_t p = 0; p < dilation; p++) n += blocks.count(p);
+    return (double) n * (2 + 4 * (spectral::kBins - 2)) * c.in * c.out;
 }
 
 const Codec::Conv & Codec::conv(const std::string & name) const {
@@ -177,8 +210,9 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
             const Conv & conv1 = conv(res + ".conv1"), & conv2 = conv(res + ".conv2");
-            count_macs((double) t * (conv1.in * conv1.out * conv1.k + conv2.in * conv2.out * conv2.k));
-            units[j] = {snake(res + ".snake1"), &conv1.w, conv1.bias.data(), dilation, snake(res + ".snake2"), &conv2.w, conv2.bias.data()};
+            count_macs(conv1_macs(conv1, t, dilation) + (double) t * conv2.in * conv2.out * conv2.k);
+            units[j] = {snake(res + ".snake1"), &conv1.w, conv1.bias.data(), dilation, snake(res + ".snake2"), &conv2.w,
+                        conv2.bias.data(), conv1.spectrum.empty() ? nullptr : conv1.spectrum.data()};
         }
         if (k_.residual_units(x, t, units, kResidualUnits, a) == a) std::swap(x, a);
         report(("codec_block" + std::to_string(b)).c_str(), x, c);
@@ -214,8 +248,9 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
             const Conv & conv1 = conv(res + ".conv1"), & conv2 = conv(res + ".conv2");
-            count_macs((double) suffix_t * (conv1.in * conv1.out * conv1.k + conv2.in * conv2.out * conv2.k));
-            sb.units[j] = {snake(res + ".snake1"), &conv1.w, conv1.bias.data(), dilation, snake(res + ".snake2"), &conv2.w, conv2.bias.data()};
+            count_macs(conv1_macs(conv1, suffix_t, dilation) + (double) suffix_t * conv2.in * conv2.out * conv2.k);
+            sb.units[j] = {snake(res + ".snake1"), &conv1.w, conv1.bias.data(), dilation, snake(res + ".snake2"), &conv2.w,
+                           conv2.bias.data(), conv1.spectrum.empty() ? nullptr : conv1.spectrum.data()};
         }
         suffix.push_back(sb);
     }
@@ -223,17 +258,15 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     const Snake out_snake = snake("codec.dec.out_snake");
 
     // Choose a time chunk in prefix_blocks' output frames that keeps all threads' working buffers inside L3 while
-    // keeping halo overlap small, and round the chunk count to a multiple of threads() so every thread gets the same
-    // number of balanced chunks with no tail stall. Each thread keeps its two chunk buffers (about 2.5 MB each at 384
-    // frames) for the run.
+    // keeping halo overlap small: at most 384 frames, and a multiple of 4 chunks of at least 64 frames, so that 1, 2 or 4
+    // threads get the same number each. The chunks follow from the sentence alone, not from the threads, as the spectral
+    // residual units round a chunk's blocks apart from the whole layer's: the audio is the same on any number of threads.
+    // Each thread keeps its two chunk buffers (about 2.5 MB each at 384 frames) for the run.
     const int64_t halo0 = halo_in_[prefix_blocks];
-    const int64_t workers = std::max<int64_t>(1, threads());
-    const int64_t max_chunk = workers >= 6 ? 256 : 384;
-    int64_t n_chunks = std::max<int64_t>(1, (t + max_chunk - 1) / max_chunk);
-    if (workers > 1 && t >= 64 * workers) {
-        n_chunks = std::max(2 * workers, (n_chunks + workers - 1) / workers * workers);
-        n_chunks = std::min(n_chunks, std::max<int64_t>(workers, t / 64));
-        if (n_chunks > workers) n_chunks = (n_chunks / workers) * workers;
+    constexpr int64_t chunk_most = 384, chunk_least = 64, chunk_group = 4;
+    int64_t n_chunks = std::max<int64_t>(1, (t + chunk_most - 1) / chunk_most);
+    if (t >= chunk_least * chunk_group) {
+        n_chunks = std::min((n_chunks + chunk_group - 1) / chunk_group * chunk_group, t / chunk_least / chunk_group * chunk_group);
     }
     const int64_t chunk_max_in = (t + n_chunks - 1) / n_chunks;
     int64_t max_chunk_elems = (chunk_max_in + 2 * halo0) * c;

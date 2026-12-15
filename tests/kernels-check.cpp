@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "kernels.h"
+#include "kernels/spectral.h"
 #include "numeric.h"
 
 using namespace irodori;
@@ -57,6 +58,105 @@ Weight weight(DType type, int64_t in, int64_t out, int64_t k, std::mt19937 & g) 
         w.source.data = w.q8.data();
     }
     return w;
+}
+
+// The bins' values stay for the run: the plain kernels read F32 weights in place.
+std::vector<Packed> spectrum(const Kernels & k, const Source & w, Format format) {
+    static std::vector<std::vector<std::vector<float>>> kept;
+    kept.push_back(spectral::weights(w));
+    const std::vector<std::vector<float>> & m = kept.back();
+    std::vector<Packed> bins(spectral::kBins);
+    for (int b = 0; b < spectral::kBins; b++) {
+        const int64_t in = spectral::is_real(b) ? w.in : 2 * w.in;
+        k.pack({DType::F32, m[(size_t) b].data(), in, w.out, 1}, format, bins[(size_t) b]);
+    }
+    return bins;
+}
+
+/**
+ * The codec's residual convolutions through the DFT: the fastest kernels against the plain ones, to the bit at int8,
+ * where both take the same transforms lane by lane and the same integer sums, and to their summation order's rounding
+ * at f32 and bf16; both as close to the taps' own product as a rounding apart, where a wrong bin or block falls to a few
+ * dB; and the residual units equal to their parts.
+ */
+bool check_spectral(const Kernels & fast, const Kernels & plain, Precision p) {
+    std::mt19937 g(23);
+    std::normal_distribution<float> unit(0.0f, 1.0f);
+    bool ok = true;
+    const Format f = format_for(p, DType::F32, "weight");
+    const double plain_bound = f == Format::Int8 ? INFINITY : 100, direct_bound = f == Format::Int8 ? 30 : f == Format::BF16 ? 35 : 100;
+    for (int64_t c : {96, 48}) {
+        const Weight w = weight(DType::F32, c, c, 7, g);
+        const std::vector<Packed> fb = spectrum(fast, w.source, f), pb = spectrum(plain, w.source, f);
+        Packed direct;
+        fast.pack(w.source, f, direct);
+        std::vector<float> bias((size_t) c);
+        for (float & v : bias) v = 0.1f * unit(g);
+        for (int64_t d : {1, 3, 9}) {
+            for (int64_t t : {500, 61, 7}) {
+                // Smooth in time, as the codec's activations are.
+                std::vector<float> x((size_t) (t * c));
+                for (int64_t i = 0; i < c; i++) {
+                    float s = 0;
+                    for (int64_t n = 0; n < t; n++) s = x[(size_t) (n * c + i)] = 0.9f * s + unit(g);
+                }
+                std::vector<float> ya(x.size()), yb(x.size()), yd(x.size());
+                fast.conv1d_spectral(x.data(), t, fb.data(), bias.data(), d, ya.data());
+                plain.conv1d_spectral(x.data(), t, pb.data(), bias.data(), d, yb.data());
+                fast.conv1d(x.data(), t, direct, bias.data(), d, yd.data());
+                const double to_plain = snr(ya, yb), near = snr(ya, yd);
+                const bool pass = to_plain >= plain_bound && near >= direct_bound;
+                ok = ok && pass;
+                std::printf("%-5s spectral %3lld ch, dilation %lld, %3lld rows %s %s from plain, %.1f dB from the taps' product\n",
+                            precision_name(p), (long long) c, (long long) d, (long long) t, pass ? "ok    " : "FAILED",
+                            std::isinf(to_plain) ? "equal" : (std::to_string(to_plain) + " dB").c_str(), near);
+            }
+        }
+    }
+    const int64_t c = 96;
+    std::vector<Weight> ws;
+    std::vector<Packed> packed(6);
+    std::vector<std::vector<Packed>> bins;
+    std::vector<std::vector<float>> params;
+    for (int i = 0; i < 6; i++) {
+        ws.push_back(weight(DType::F32, c, c, i % 2 ? 1 : 7, g));
+        fast.pack(ws.back().source, f, packed[(size_t) i]);
+        if (i % 2 == 0) bins.push_back(spectrum(fast, ws.back().source, f));
+        std::vector<float> alpha((size_t) c), inv((size_t) c), bias((size_t) c);
+        for (int64_t k = 0; k < c; k++) {
+            alpha[(size_t) k] = 0.5f + std::fabs(unit(g));
+            inv[(size_t) k] = 1.0f / alpha[(size_t) k];
+            bias[(size_t) k] = 0.1f * unit(g);
+        }
+        params.push_back(alpha);
+        params.push_back(inv);
+        params.push_back(bias);
+    }
+    auto snake_of = [&](int i) { return Snake{params[(size_t) (3 * i)].data(), params[(size_t) (3 * i + 1)].data()}; };
+    auto bias_of = [&](int i) { return params[(size_t) (3 * i + 2)].data(); };
+    ResidualUnit units[3];
+    for (int j = 0, d = 1; j < 3; j++, d *= 3) {
+        units[j] = {snake_of(2 * j), &packed[(size_t) (2 * j)], bias_of(2 * j), d, snake_of(2 * j + 1),
+                    &packed[(size_t) (2 * j + 1)], bias_of(2 * j + 1), bins[(size_t) j].data()};
+    }
+    // 900 rows of dilation 1 are three groups of blocks, whose neighbours read across them.
+    for (int t : {900, 250, 7}) {
+        std::vector<float> x((size_t) (t * c));
+        for (float & v : x) v = unit(g);
+        std::vector<float> parts = x, work(x.size()), h(x.size()), y(x.size()), fused = x;
+        for (const ResidualUnit & u : units) {
+            fast.snake(parts.data(), work.data(), t, c, u.snake1.alpha, u.snake1.inv_alpha);
+            fast.conv1d_spectral(work.data(), t, u.spectrum, u.bias1, u.dilation, h.data());
+            fast.snake_conv1d(h.data(), t, u.snake2, h.data(), *u.conv2, u.bias2, 1, y.data());
+            for (size_t i = 0; i < parts.size(); i++) parts[i] += y[i];
+        }
+        const float * result = fast.residual_units(fused.data(), t, units, 3, work.data());
+        const bool same = std::equal(parts.begin(), parts.end(), result);
+        ok = ok && same;
+        std::printf("%-5s spectral 3 residual units, %3d rows %s\n", precision_name(p), t,
+                    same ? "ok     equal to their parts" : "FAILED not equal to their parts");
+    }
+    return ok;
 }
 
 bool check_dit_ops(const Kernels & fast, const Kernels & plain) {
@@ -200,6 +300,7 @@ int main() {
         }
         if (p == Precision::F32) ok = check_dit_ops(fast, plain) && ok;
         if (p == Precision::F32) ok = check_attention(fast, plain) && ok;
+        ok = check_spectral(fast, plain, p) && ok;
         if (p == Precision::F32) {
             // Compact Format::Q8_0 linear layers: full tiles, tail tiles, out=1 (run_rows_out1), R=1, R=4, R=12, and linear_group.
             struct Q8Shape {

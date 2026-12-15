@@ -80,16 +80,43 @@ int main(int argc, char ** argv) {
             const std::vector<float> chunked = codec.decode(latent);
             const double seconds = seconds_since(t0), audio = (double) samples.size() / codec.sample_rate();
             std::printf("  decoded %.2f s of audio in %.3f s: %.3f s per second of audio\n", audio, seconds, seconds / audio);
-            // Without a stage to report, the decoder runs its last layers in time chunks, which must give the samples
-            // of the whole layers to the bit, the first frames of a sentence and its very short beginnings included.
+            // Without a stage to report, the decoder runs its last layers in time chunks, the first frames of a sentence
+            // and its very short beginnings included. The residual units take each chunk's DFT blocks from its own
+            // start, so the chunks and the whole layers are two roundings: at int8 each 31 to 33 dB from the official
+            // samples and 27 to 28 dB from each other (2026-12-16). The chunks must come as close to the official
+            // samples and to the whole layers as the codec's bound, and give the same samples on any number of threads.
+            const double bound = bounds_for(kernels.precision, model).codec;
+            {
+                const Diff dc = compare(chunked, read_npy(dir + "/wav.npy").data, (int64_t) chunked.size(), 1);
+                std::printf("  %-16s SNR %6.1f dB, max |diff| %.2e\n", "chunked samples", dc.snr_db, dc.max_abs);
+                ok = ok && dc.snr_db > bound;
+            }
+            const int threads_set = threads();
             for (const int64_t frames : {(int64_t) 1, (int64_t) 2, (int64_t) 7, xs.shape[1]}) {
                 if (frames > xs.shape[1]) continue;
                 const std::vector<float> part(latent.begin(), latent.begin() + frames * codec.latent_dim());
                 const bool all = frames == xs.shape[1];
                 const std::vector<float> whole = all ? samples : codec.decode(part, [](const std::string &, const float *, int64_t, int64_t) {});
                 const std::vector<float> pieces = all ? chunked : codec.decode(part);
-                const bool same = whole.size() == pieces.size() && std::memcmp(whole.data(), pieces.data(), whole.size() * sizeof(float)) == 0;
-                if (!same) std::printf("  the chunked decoder differs from the whole layers on %lld frames\n", (long long) frames);
+                bool same = whole.size() == pieces.size();
+                if (!same) {
+                    std::printf("  the chunked decoder gives %zu samples where the whole layers give %zu on %lld frames\n",
+                                pieces.size(), whole.size(), (long long) frames);
+                } else {
+                    const double near = compare(pieces, whole, (int64_t) whole.size(), 1).snr_db;
+                    same = near > bound;
+                    for (int n : {1, 3}) {
+                        set_threads(n);
+                        const std::vector<float> again = codec.decode(part);
+                        set_threads(threads_set);
+                        if (again != pieces) {
+                            std::printf("  the chunked decoder on %d threads differs from it on %d on %lld frames\n", n,
+                                        threads_set, (long long) frames);
+                            same = false;
+                        }
+                    }
+                    if (near <= bound) std::printf("  the chunked decoder is %.1f dB from the whole layers on %lld frames\n", near, (long long) frames);
+                }
                 // What it passes on as it decodes, in order, is what it returns.
                 std::vector<float> emitted;
                 codec.decode(part, nullptr, [&](const float * y, int64_t n) { emitted.insert(emitted.end(), y, y + n); });
