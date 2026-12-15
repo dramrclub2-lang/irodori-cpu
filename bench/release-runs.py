@@ -1,14 +1,16 @@
-"""Times published releases against each other on one machine: each release's worker on the 20 sentences of
+"""Times releases against each other on one machine: each release's worker on the 20 sentences of
 speechcpp-baseline.sh, in turn, so that their speeds compare within one run.
 
-    python3 bench/release-runs.py W VERSION... [--rounds N] [-- WORKER OPTIONS...]
+    python3 bench/release-runs.py W RELEASE... [--rounds N] [-- WORKER OPTIONS...]
 
-W is a folder that survives (on Muse, /home/hatch/workspace/irodori-cpu-bench). Each release's archive is fetched into
-W/releases with the system's curl and its SHA-256 checked against SHA256SUMS, and its signature with ssh-keygen where
-the release has one. The last version named fetches the model (v5-Small-MF's Q8_0 file) and makes the voice file from
-its own `say --voice none --seed 3`, as the earlier runs on Muse did. Each round runs every version once, the order
-reversed every other round; a run already done is kept, so the script continues when started again. The worker
-options default to `--threads 2 --precision int8`.
+W is a folder that survives (on Muse, /home/hatch/workspace/irodori-cpu-bench). A RELEASE is a published version, whose
+archive is fetched into W/releases with the system's curl and its SHA-256 checked against SHA256SUMS, and its signature
+with ssh-keygen where the release has one; or the path of an archive not yet published (CI's build of main), checked
+against a SHA256SUMS beside it. `RELEASE@FLAG...` runs it with more worker flags, such as `0.1.8@--low-memory`. The last
+release named fetches the model (v5-Small-MF's Q8_0 file) and makes the voice file from its own `say --voice none
+--seed 3`, as the earlier runs on Muse did. Each round runs every release once, the order reversed every other round; a
+run already done is kept, so the script continues when started again. The worker options default to `--threads 2
+--precision int8`.
 """
 import hashlib
 import json
@@ -32,7 +34,23 @@ def fetch(url, path):
     run(["curl", "-fsSL", "-o", path, url])
 
 
+def unpacked(w, path):
+    """The binary of an archive given by its path, its SHA-256 checked against the SHA256SUMS beside it."""
+    archive = os.path.basename(path)
+    sums = os.path.join(os.path.dirname(os.path.abspath(path)), "SHA256SUMS")
+    listed = dict(reversed(line.split()) for line in open(sums) if line.strip())
+    digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    if listed.get(archive) != digest:
+        sys.exit(f"{archive}: SHA-256 {digest} is not the one {sums} lists")
+    folder = os.path.join(w, "candidates", digest[:12])
+    os.makedirs(folder, exist_ok=True)
+    run(["tar", "-xzf", path, "--no-same-owner", "-C", folder])
+    return os.path.join(folder, archive[:-len(".tar.gz")], "irodori-cpu")
+
+
 def binary(w, version):
+    if version.endswith(".tar.gz"):
+        return unpacked(w, version)
     folder = os.path.join(w, "releases", f"irodori-cpu-{version}-linux-x64")
     exe = os.path.join(folder, "irodori-cpu")
     if os.path.exists(exe):
@@ -76,10 +94,18 @@ def main():
     if "--rounds" in args:
         rounds = int(args[args.index("--rounds") + 1])
         del args[args.index("--rounds"):args.index("--rounds") + 2]
-    w, versions = args[0], args[1:]
+    w, specs = args[0], args[1:]
     out = os.path.join(w, "release-runs")
     os.makedirs(out, exist_ok=True)
-    exes = {v: binary(w, v) for v in versions}
+    # A release's label is its version, the one its binary reports for an archive, with its extra flags.
+    versions, exes, flags = [], {}, {}
+    for spec in specs:
+        release, *extra = spec.split("@")
+        exe = binary(w, release)
+        version = run([exe, "--version"], capture_output=True, text=True).stdout.split()[-1]
+        label = "+".join([version, *(f.lstrip("-") for f in extra)])
+        versions.append(label)
+        exes[label], flags[label] = exe, extra
     newest = exes[versions[-1]]
     model = run([newest, "pull", "irodori-tts-v5-mf"], capture_output=True, text=True).stdout.strip()
     voice = os.path.join(out, "v.voice.gguf")
@@ -101,15 +127,17 @@ def main():
             print(f"round {r + 1}: {v}", flush=True)
             with open(name + ".txt", "w") as f:
                 run([sys.executable, os.path.join(BENCH, "timed.py"), name, "--", sys.executable, os.path.join(BENCH, "worker-bench.py"),
-                     sentences, "--", exes[v], "worker", model, "--add-voice", f"v={voice}", *options], stdout=f)
+                     sentences, "--", exes[v], "worker", model, "--add-voice", f"v={voice}", *options, *flags[v]], stdout=f)
 
     print()
     for v in versions:
         runs = [json.loads(open(os.path.join(out, f"{v}-{r}.jsonl")).read().splitlines()[-1]) for r in range(rounds)]
         steal = [open(os.path.join(out, f"{v}-{r}.txt")).read().split("steal percent: ")[1].split()[0] for r in range(rounds)]
         stages = {s: round(statistics.median(x["stages"][s][0] for x in runs), 2) for s in runs[0].get("stages", {})}
+        peak = [open(os.path.join(out, f"{v}-{r}.txt")).read().split("peak RSS MiB: ")[1].split()[0] for r in range(rounds)]
         print(json.dumps({"version": v, "rtfx": [x["rtfx"] for x in runs], "synthesis": [x["synthesis"] for x in runs],
-                          "load": [x["load"] for x in runs], "audio": runs[0]["audio"], "steal_percent": steal, "stages": stages}))
+                          "first_audio": [x.get("first") for x in runs], "load": [x["load"] for x in runs], "audio": runs[0]["audio"],
+                          "peak": peak, "steal_percent": steal, "stages": stages}))
 
 
 main()
