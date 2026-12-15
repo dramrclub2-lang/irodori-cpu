@@ -846,6 +846,14 @@ development machine (booted 2026-12-15 19:58 UTC, steal 0%): at int8 under `CPUQ
 to 7.926 (sampling 7.64 to 7.24 s), on 4 threads 11.074 to 11.406 (5.59 to 5.26 s); the peak memory did not move. With
 every part at its default the audio of f32, bf16 and int8 stayed the same byte for byte.
 
+A `text` part for the text and caption encoders, their products packed at the part's precision instead of a Q8_0
+file's blocks multiplied in float32, was tried on the same boot and not kept. At int8 under the quota: `text=bf16` took
+the text stage from 0.89 to 0.69 s (RTFx 7.769 to 7.844) for a peak 213 MiB higher (898 to 1,111 MiB), its states as
+close to the official ones as before (42.4 dB at the lowest on v5-Small-MF, 38.9 on v5-Small); `text=int8` took it to
+0.44 s (RTFx 7.949, peak 886 MiB), but its states fell to 26.1 and 22.0 dB, below `text-check`'s 30, and the CER over
+the 280 takes rose from 162 errors to 183 (1.92 to 2.17%), one take reading 嵐山 as 阿弥陀寺. One scale for each row
+loses to the encoder's few large channels; a scale for each block of 32 inputs (Gemini's proposal) is untried.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
