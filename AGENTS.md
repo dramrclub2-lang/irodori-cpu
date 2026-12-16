@@ -55,12 +55,17 @@ Muse. Earlier versions of the model are not read.
   `src/kernels/plain.cpp` the plain ones; `src/kernels/avx512-products.cpp` the AVX-512 matrix products of every
   format and the grouped linear layers, `src/kernels/avx512-codec.cpp` the codec's fused residual units and its
   single-channel conv_out, `src/kernels/avx512-spectral.cpp` the residual units whose conv1 runs through DFTs,
-  `src/kernels/avx512-products.h` what they share, `src/kernels/avx512-pack.cpp` the packing of their weights and
-  `src/kernels/avx512.cpp` the rest (the attention, the DiT's norms and RoPE, tanh); `src/kernels/spectral.h` the
-  DFTs and the bins' weights, which the plain and AVX-512 sets share, so that they compute the same values;
-  `src/kernels/dispatch.cpp` the choice of a set for the CPU and the
-  precision. `src/numeric.h`: the rounding to half precision and BF16 and the int8 quantization that every set shares,
-  so that the plain kernels multiply the same values.
+  `src/kernels/avx512-products.h` what they share, `src/kernels/avx512-int8.h` and `avx512-bf16.h` the int8 and BF16
+  tiles over the dot product a set gives them, `src/kernels/avx512-pack.cpp` the packing of their weights and
+  `src/kernels/avx512.cpp` the rest (the attention of `avx512-attention.h` and, in BF16, `avx512-attention-bf16.h`,
+  the DiT's norms and RoPE, tanh), `avx512.h` what all of them share. The dot products are the only code built for
+  more than AVX-512F/BW/VL: `src/kernels/avx512-vnni.cpp` (vpdpbusd, `-mavx512vnni`) and `avx512-bf16.cpp`
+  (vdpbf16ps, `-mavx512bf16`), with `avx512-skx.cpp` doing without them (int8 by vpmaddubsw and vpmaddwd, the
+  input's sign moved onto the weight so that the 16-bit pairs never saturate; BF16 widened to float32 for FMA), and
+  `src/kernels/amx.cpp` the rounded products on AMX tiles, on Linux. `src/kernels/spectral.h` the DFTs and the bins'
+  weights, which the plain and AVX-512 sets share, so that they compute the same values; `src/kernels/dispatch.cpp`
+  the sets, the first that runs the precision chosen for the CPU. `src/numeric.h`: the rounding to half precision and
+  BF16 and the int8 quantization that every set shares, so that the plain kernels multiply the same values.
 - `src/stages.*`: each request stage's time and multiply-adds, which the worker's `end` line gives.
 - `src/codec.*`: the codec's decoder, a sentence's latent to its samples at once.
 - `src/dit.*`: the DiT: a sentence's condition keys and values once (`prepare`), the time condition and its AdaLN
@@ -149,10 +154,17 @@ Build with `cmake -B build && cmake --build build -j`.
 ## Machines
 
 - Every kernel is written here, twice: plain C++ that runs on any CPU and is the reference in tests, and an x86 version
-  with AVX-512F/BW/VL, VNNI and BF16, the set both of Muse's hosts have. VBMI, VP2INTERSECT and AMX are not used.
+  with AVX-512F/BW/VL, which takes VNNI and BF16 where the CPU has them, as both of Muse's hosts do. VBMI and
+  VP2INTERSECT are not used.
+- The x86 version is four sets, tried in this order: `amx` (Linux, with AMX-TILE, INT8 and BF16 beside the full
+  AVX-512 set, and every thread granted the tile data) runs the int8 and BF16 products on tiles and the rest as
+  `avx512` does; `avx512` takes vpdpbusd and vdpbf16ps; `avx512-vnni` (Cascade Lake, Ice Lake) vpdpbusd, with BF16
+  widened for FMA; `avx512-skx` (Skylake-SP) neither. The first that runs the precision asked for is chosen (at bf16
+  on Ice Lake, `avx512-vnni`); `IRODORI_KERNELS=<name>` forces one and fails if it cannot run.
 - The kernels of each ISA live in a folder of their own behind one interface; another ISA is another folder.
 - At start the CPU is read with cpuid, the kernels are chosen, and the choice is logged. A CPU without the x86 set runs
-  the plain kernels, and says so.
+  the plain kernels, and says so. When a set gave way for a part it lacks (AVX512_BF16 at bf16, or AMX's tile data
+  refused by Linux), the log names what it lacked beside the set that runs instead.
 
 ### Muse's VM (measured 2026-11-02 to 2026-12-16)
 
@@ -345,7 +357,9 @@ are the SMT threads of one core and 1 and 3 of the other (`lscpu -e`), so a run 
   default int8, f32 and `f32,codec=int8`, and `--precision bf16` and `int8,attention=bf16` were refused with
   `bf16 runs on AVX512_BF16, which this CPU lacks`; serve-check passed. One of GitHub's x64 runners is such a CPU: it
   found that kernels-check ran the BF16 attention whatever the CPU (fixed in 43a05d2); the runtime had chosen it by
-  the CPU already.
+  the CPU already. Since 1102203 bf16 runs there on `avx512-vnni` (Every AVX-512 CPU, and AMX, below).
+- A Sapphire Rapids VM (GCP c3-highcpu-4, Xeon Platinum 8481C, 2 cores with SMT, AMX-TILE, INT8 and BF16): `amx` is
+  chosen there (Every AVX-512 CPU, and AMX, below).
 
 ## Measuring
 
@@ -946,9 +960,53 @@ audio of every run was the same byte for byte.
 On two cores the lanes gain 2 to 6% for about 190 MiB each; how far they gain on 8, 16 and 32 threads, from which the
 rule for N would follow, waits for a VM with more cores than the project's 12-vCPU quota allows beside the others.
 
+### Every AVX-512 CPU, and AMX (ROADMAP.md 1)
+
+Until 1102203 the AVX-512 kernels needed VNNI for int8 and AVX512_BF16 for bf16 and the BF16 attention, and a CPU
+without them was refused the precision; four sets now share the AVX-512 code and differ in their dot products (Machines,
+above). `kernels-check` passes on every set against the plain kernels, int8 equal to the bit (the transposed convolution
+and inputs at int8's extremes included), f32 and bf16 at 123 dB and up. Every dump check passes at f32, bf16 and int8 on
+every set forced with `IRODORI_KERNELS` on the development machine (mf-hai, mf-weather, mf-long, mf-noref-short,
+noise-kv, ref-tags, full-steps), on Sapphire Rapids, and on Ice Lake, where bf16 and `attention=bf16` chose
+`avx512-vnni` and the log named AVX512_BF16 as what `avx512` lacked. worker-check passes on all three, its `--parallel
+2` on `amx` too, whose thread groups ask Linux for the tile data on their own threads, and serve-check on the
+development machine and Ice Lake. f32's and bf16's audio on `avx512` is the same byte for byte as before, and int8's
+moved (41.1 and 42.2 dB from before on two `say`s), as the transposed convolution now sums its two products in the plain
+kernels' order of taps. A short `say` (はい。, seed 3) came 94.5 dB from the plain kernels at f32, 20.1 at int8 and 40.2 at
+bf16 on every AVX-512 set, and 42.2 at bf16 on `amx`, whose tiles sum their pairs in an order of their own.
+
+On the Sapphire Rapids VM (booted 2026-12-16 01:59 UTC, GCC 11.4, steal 0%), bff7c88 (1102203 but for the tile data of
+threads added later, which kept the audio and moved a step and a decoder pass by 1.4% at most), v5-Small-MF, the 20
+sentences in a voice file (142.2 s of speech; int8 from the Q8_0 file, bf16 from the F16 one), the sets in turn, 3
+rounds, RTFx's medians (2 threads on two cores):
+
+| Set | int8, 4 threads | int8, 2 threads | bf16, 4 threads | bf16, 2 threads |
+|---|---|---|---|---|
+| `amx` | 7.51 | 7.42 | 5.42 | 5.84 |
+| `avx512` | 6.11 | 5.78 | 1.20 | 1.18 |
+| `avx512-skx`, forced | 1.77 | 1.70 | 1.46 | 1.43 |
+
+Every round gave `avx512`'s audio, but `amx`'s at bf16. On 2 threads `amx` took the int8 sampling from 10.07 to 6.25 s
+and the codec from 13.16 to 11.51 s. Its products over 32 frames by 32 outputs, each weight tile serving two tiles of 16
+frames, ran a DiT step of 250 frames in 118 ms at int8 where 16 frames by 48 outputs took 125, and in 156 ms at bf16
+where 16 by 32 took 168. vdpbf16ps ran bf16 there at a fifth of int8's speed, slower than BF16 widened for FMA, and the
+earlier kernels did too (6368e07: a step in 913 ms at bf16, 171 at int8). `avx512-skx` runs int8 at 0.29 of `avx512`'s
+speed; a real Skylake-SP was not measured. `bench/cer.py` there (seeds 1 and 2, the voice file of that machine): int8 on
+6368e07's `avx512` 22 errors (1.82%), on `amx` 20 (1.66%); bf16 over seeds 1 to 4 (80 takes) 77 (3.19%) and 79 (3.28%).
+
+On the development machine (booted 2026-12-16 03:40 UTC, steal 0%), 1102203 against fca7b27 alternately, `taskset -c
+0,1` with 2 threads, the 20 sentences (152.0 s of speech), 3 rounds (f32 2): int8 RTFx 10.684 and 10.697, f32 3.596 and
+3.586, bf16 6.499 and 6.390 (the codec 12.68 and 13.05 s), the peak memory unchanged (898, 1,563 and 1,703 MiB). bf16
+lost 1.7% because the products' inputs are now rounded to BF16 by AVX-512F's integer instructions on every set, where
+vcvtneps2bf16 had rounded them, so that the code every set shares needs no AVX512_BF16.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
+- bf16's rounding of the products' inputs costs the codec 3% on Zen 5 since the sets share it (Every AVX-512 CPU,
+  above); a build of the shared code for `avx512` and `amx` alone, with AVX512_BF16, would take it back.
+- On Sapphire Rapids vdpbf16ps ran bf16 slower than `avx512-skx`'s FMA (above). Muse's Intel host (Cooper Lake) has
+  AVX512_BF16 too, and which runs bf16 faster there was not measured.
 - bf16's products ran at 43 to 66% of vdpbf16ps's peak (above), before the changes of idunafu; not measured again.
 - On mf-long the predicted length is 611 frames where the official code gives 610.
 - On Muse the codec took 61 to 64% of a long text's time with 0.1.2 and 57% with 0.1.8, the sampling 38% (above), and
