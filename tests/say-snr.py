@@ -3,8 +3,9 @@ seed throughout: what a set's rounding does to a whole synthesis, beside what ea
 
     python3 tests/say-snr.py BINARY MODEL.gguf [--precision P] [--voice VOICE.gguf] [--threads N] [--folder DIR] SET...
 
-The samples are 16-bit, so equal speech gives `equal`; speech of another length fails. Only f32's SNR says how close a set
-is. A product's rounded input turns a difference of 1e-7 into a whole step of int8 in a few values, and each product after
+The samples are 16-bit, so equal speech gives `equal`; speech of another length fails, and so does f32 below 40 dB, where a
+set differs from plain only in the order of its float32 sums (the avx2 set gave 91.6 dB on a Zen 3, the AVX-512 and ARM
+sets 85 to 95 dB). Only f32's SNR says how close a set is. A product's rounded input turns a difference of 1e-7 into a whole step of int8 in a few values, and each product after
 it into more: the plain kernels against themselves, the starting noise changed by 1e-7 of its value, gave 7 dB at int8 on
 this sentence with v5-Small-MF's Q8_0 file, and 68 dB at f32, where the F16 file gave 93 (2026-12-16). At int8 and bf16
 read kernels-check, which compares each kernel on the same input, and the checks against the official dumps.
@@ -60,6 +61,8 @@ for s in ["plain", *sets]:
         failed = True
         continue
     noise = sum((a - b) ** 2 for a, b in zip(got, reference))
-    snr = "equal" if noise == 0 else f"{10 * math.log10(sum(a * a for a in reference) / noise):.1f} dB"
-    print(f"{precision} {s}: {snr}, in {took:.1f} s", flush=True)
+    db = math.inf if noise == 0 else 10 * math.log10(sum(a * a for a in reference) / noise)
+    low = precision == "f32" and db < 40
+    failed |= low
+    print(f"{precision} {s}: {'FAILED, ' if low else ''}{'equal' if noise == 0 else f'{db:.1f} dB'}, in {took:.1f} s", flush=True)
 sys.exit(1 if failed else 0)
