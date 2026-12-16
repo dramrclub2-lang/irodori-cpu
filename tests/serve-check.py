@@ -1,0 +1,260 @@
+"""Run with python3 tests/serve-check.py build/irodori-cpu [MF.gguf RF.gguf]. Needs ffmpeg."""
+
+import base64
+import contextlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+
+MF, RF = "irodori-tts-v5-mf", "irodori-tts-v5"
+SPEECH = "/v1/audio/speech"
+ORIGIN = "https://example.org"
+KEY = secrets.token_urlsafe()
+AUTH = {"Authorization": "Bearer " + KEY}
+BASE = {"input": "はい", "voice": "none", "seed": 3}
+
+
+@contextlib.contextmanager
+def server(command, env):
+    with subprocess.Popen(command, stderr=subprocess.PIPE, env=env, text=True) as proc:
+        try:
+            for line in proc.stderr:
+                match = re.search(r"127\.0\.0\.1:(\d+)", line)
+                if match:
+                    yield int(match.group(1))
+                    assert proc.poll() is None
+                    return
+                print(line.rstrip())
+            raise RuntimeError("serve exited during startup")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+def connect(port):
+    return http.client.HTTPConnection("127.0.0.1", port, timeout=90)
+
+
+def request(conn, path=SPEECH, body=None, headers=AUTH, method=None):
+    if isinstance(body, dict):
+        body = json.dumps(body).encode()
+    conn.request(method or ("GET" if body is None else "POST"), path, body,
+                 {**headers, "Content-Type": "application/json"})
+    return conn.getresponse()
+
+
+def success(response, media="application/json"):
+    body = response.read()
+    assert response.status == 200, (response.status, body[:500])
+    assert response.headers.get_content_type() == media
+    return json.loads(body) if media == "application/json" else body
+
+
+def error(response, status=400, code="invalid_argument", param=None):
+    body = json.loads(response.read())
+    assert response.status == status, (response.status, status, body)
+    err = body["error"]
+    assert err["type"] == "invalid_request_error" and isinstance(err["message"], str)
+    assert (err["code"], err["param"]) == (code, param), err
+
+
+def protocol(port):
+    for line, headers, status, code in [
+        ("GET", "", 400, "invalid_argument"),
+        ("GET /hea lth HTTP/1.1", "", 400, "invalid_argument"),
+        ("GET /health HTTP/1.1", "Broken\r\n", 400, "invalid_argument"),
+        ("GET /health HTTP/1.1", "X-Pad: " + "a" * 90000 + "\r\n", 431, "out_of_range"),
+        ("POST /v1/audio/speech HTTP/1.1", "Content-Length: 999999999999999999999\r\n", 413, "out_of_range"),
+        ("POST /v1/audio/speech HTTP/1.1", "Content-Length: -1\r\n", 400, "invalid_argument"),
+        ("POST /v1/audio/speech HTTP/1.1", "Content-Length: 1\r\nContent-Length: 2\r\n", 400, "invalid_argument"),
+        ("POST /v1/audio/speech HTTP/1.1", "Transfer-Encoding: chunked\r\n", 400, "unsupported"),
+        ("POST /v1/audio/speech HTTP/1.1", "Transfer-Encoding: chunked\r\nContent-Length: 0\r\n", 400, "invalid_argument"),
+        ("POST /v1/audio/speech HTTP/1.1", "", 411, "invalid_argument"),
+    ]:
+        with socket.create_connection(("127.0.0.1", port), 10) as sock:
+            payload = f"{line}\r\nHost: localhost\r\nAuthorization: Bearer {KEY}\r\n{headers}\r\n"
+            if "chunked" in headers:
+                payload += "2\r\n{}\r\n0\r\n\r\n"
+            sock.sendall(payload.encode())
+            response = http.client.HTTPResponse(sock)
+            response.begin()
+            error(response, status, code)
+            assert response.will_close
+    with socket.create_connection(("127.0.0.1", port), 10) as sock:
+        # A body and the next request can arrive in the same read.
+        common = f" HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {KEY}\r\n"
+        payload = f"POST {SPEECH}{common}Content-Length: 2\r\n\r\n{{}}GET /health{common}Connection: close\r\n\r\n"
+        sock.sendall(payload.encode())
+        with sock.makefile("rb") as stream:
+            for expected in (400, 200):
+                assert int(stream.readline().split()[1]) == expected
+                headers = http.client.parse_headers(stream)
+                obj = json.loads(stream.read(int(headers["Content-Length"])))
+                if expected == 200:
+                    assert obj == {"status": "ok"}
+            assert not stream.read(1)
+    print("HTTP framing, limits, chunked request refusal and pipelining passed")
+
+
+def controls(port):
+    with contextlib.closing(connect(port)) as conn:
+        for key in ("", KEY[:-1], KEY + "x", ("a" if KEY[0] != "a" else "b") + KEY[1:]):
+            headers = {"Authorization": "Bearer " + key} if key else {}
+            error(request(conn, "/health", headers=headers), 401, "invalid_api_key")
+        preflight = request(conn, method="OPTIONS", headers={"Origin": ORIGIN, "Access-Control-Request-Method": "POST"})
+        assert preflight.status == 204 and preflight.getheader("Access-Control-Allow-Origin") == ORIGIN
+        assert "authorization" in preflight.getheader("Access-Control-Allow-Headers").lower()
+        preflight.read()
+        error(request(conn, body=BASE, headers={**AUTH, "Origin": "https://elsewhere.invalid"}), 403)
+        response = request(conn, "/v1/models", headers={**AUTH, "Origin": ORIGIN})
+        assert response.getheader("Access-Control-Allow-Origin") == ORIGIN
+        listing = success(response)
+        ids = {m["id"]: m for m in listing["data"]}
+        for name in (MF, RF, "tts-1"):
+            assert ids[name] == success(request(conn, "/v1/models/" + name))
+            assert ids[name]["object"] == "model" and isinstance(ids[name]["created"], int)
+        error(request(conn, "/v1/models/no-such-model"), 404, "model_not_found", "model")
+        error(request(conn, body={**BASE, "model": "no-such-model"}), 404, "model_not_found", "model")
+        live = conn.sock
+        for bad, param in [(b"{", None), (b'{"input":"\xff"}', None), (b'{"input":"\\ud800"}', "input"),
+                           (b'{"voice":"none","voice":"me"}', "voice"), (b'{"input":"\\uXXXX"}', "input"),
+                           (b'{"speed":NaN}', "speed"), (b'{"input":"a\nb"}', "input")]:
+            error(request(conn, body=bad), param=param)
+        for name, value, code in [
+            ("input", "", "invalid_argument"), ("input", "　", "invalid_argument"),
+            ("input", "🌸" * 4097, "out_of_range"), ("input", False, "invalid_argument"),
+            ("voice", "alloy", "invalid_argument"), ("voice", {"id": 1}, "invalid_argument"),
+            ("voice", {"id": "none", "other": 1}, "invalid_argument"), ("voice", None, "invalid_argument"),
+            ("model", 42, "invalid_argument"), ("speed", 0, "out_of_range"), ("speed", "2", "invalid_argument"),
+            ("steps", 1.1, "invalid_argument"), ("instructions", [], "invalid_argument"),
+            ("voice_caption", "a", "unsupported"), ("original_audio", "x", "unsupported"),
+            ("original_text", "x", "unsupported"), ("typo", None, "unsupported"),
+            ("another", True, "unsupported"), ("stream_format", "json", "invalid_argument"),
+            ("sample_rate", 48000, "invalid_argument"), ("response_format", "bad", "unsupported"),
+        ]:
+            error(request(conn, body={**BASE, name: value}), code=code, param=name)
+        error(request(conn, body={"input": "はい"}), param="voice")
+        error(request(conn, body={**BASE, "input": "はい。次。"}), param="voice")
+        error(request(conn, body={**BASE, "model": RF, "voice": "me", "voice_caption": "明るい"}), param="voice_caption")
+        error(request(conn, body={**BASE, "input": "🌸" * 4096, "speed": -1}), code="out_of_range", param="speed")
+        assert success(request(conn, "/health")) == {"status": "ok"} and conn.sock is live
+    print("Authentication, CORS, models, bad JSON, named option errors and keep-alive passed")
+
+
+def pcm(wav):
+    with wave.open(io.BytesIO(wav), "rb") as w:
+        assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (48000, 1, 2)
+        return w.readframes(w.getnframes())
+
+
+def event(response):
+    line = response.readline()
+    assert line.startswith(b"data: ") and response.readline() == b"\n"
+    return json.loads(line[6:])
+
+
+def stream(response):
+    assert response.status == 200 and response.headers.get_content_type() == "text/event-stream"
+    audio = bytearray()
+    while True:
+        obj = event(response)
+        if obj["type"] == "speech.audio.done":
+            assert obj["stop"] == "complete" and obj["seed"] == BASE["seed"]
+            assert not response.read()
+            return obj["samples"], bytes(audio)
+        assert obj["type"] == "speech.audio.delta"
+        audio.extend(base64.b64decode(obj["audio"], validate=True))
+
+
+def audio(port, reference):
+    with contextlib.closing(connect(port)) as conn:
+        def get(**values):
+            return request(conn, body={**BASE, **values})
+
+        wav = success(get(model="tts-1"), "audio/wav")
+        assert wav == reference
+        raw = pcm(wav)
+        assert raw == success(get(response_format="pcm", sample_rate=48000), "audio/pcm")
+        flac = success(get(response_format="flac"), "audio/flac")
+        decoded = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", "-", "-f", "s16le", "-"], input=flac)
+        assert decoded == raw
+        response = get(response_format="pcm")
+        assert response.getheader("Transfer-Encoding") == "chunked"
+        down = success(response, "audio/pcm")
+        assert len(down) == len(raw) // 2
+        count, data = stream(get(response_format="pcm", stream_format="sse"))
+        assert data == down and len(down) == 2 * count
+        count, data = stream(get(stream_format="sse", response_format="wav"))
+        assert pcm(data) == raw and len(raw) == count * 2
+        one = success(get(input="はい。", voice="me", response_format="pcm", sample_rate=48000), "audio/pcm")
+        two = success(get(input="はい。はい。", voice={"id": "test.voice.gguf"}, response_format="pcm", sample_rate=48000), "audio/pcm")
+        assert one + one == two
+        guided = success(get(model=RF, voice_caption="低い声", instructions="明るく", response_format="wav"), "audio/wav")
+        assert len(pcm(guided)) == len(raw) and pcm(guided) != raw
+    print(f"Audio passed: say == WAV == PCM48 == decoded FLAC ({len(raw) // 2} samples), PCM24, SSE, both models and repeated sentences")
+
+
+def disconnect(port):
+    with contextlib.closing(connect(port)) as other:
+        def responsive():
+            other.timeout = 15
+            assert success(request(other, "/health")) == {"status": "ok"}
+            assert success(request(other, "/v1/models"))["object"] == "list"
+
+        # A request with many steps must not hold the queue after its socket closes, even before the first sample.
+        client = connect(port)
+        client.request("POST", SPEECH, json.dumps({**BASE, "steps": 10000}), AUTH)
+        time.sleep(0.3)
+        responsive()
+        client.close()
+        error(request(other, body={**BASE, "speed": -1}), code="out_of_range", param="speed")
+        with contextlib.closing(connect(port)) as client:
+            response = request(client, body={**BASE, "input": "はい。" * 100, "voice": "me",
+                                             "stream_format": "sse", "response_format": "pcm"})
+            assert event(response)["type"] == "speech.audio.delta"
+            responsive()
+            response.close()
+        error(request(other, body={**BASE, "speed": -1}), code="out_of_range", param="speed")
+        assert success(request(other, "/health")) == {"status": "ok"}
+    print("Health and models during synthesis, cancellation while sampling and mid-stream passed")
+
+
+def main():
+    binary = sys.argv[1]
+    mf, rf = sys.argv[2:] or (MF, RF)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        key, ref, voice = root / "key", root / "ref.wav", root / "test.voice.gguf"
+        key.write_text(KEY + "\n")
+        env = {**os.environ, "IRODORI_CPU_API_KEY": secrets.token_urlsafe()}
+        flags = ["--threads", "4", "--steps", "1", "--seconds", "0.51", "--keep-tail"]
+        subprocess.run([binary, "say", mf, *flags, "--text", BASE["input"], "--seed", str(BASE["seed"]), "-o", ref], check=True)
+        subprocess.run([binary, "voice", "--threads", "4", "--model", mf, "--keep-loudness", ref, voice], check=True)
+        command = [binary, "serve", mf, rf, *flags, "--port", "0", "--model-alias", "tts-1=" + MF,
+                   "--voices-dir", root, "--add-voice", "me=" + str(voice), "--api-key-file", key, "--cors-origin", ORIGIN]
+        with server(command, env) as port:
+            protocol(port)
+            controls(port)
+            audio(port, ref.read_bytes())
+            disconnect(port)
+        env["IRODORI_CPU_API_KEY"] = KEY
+        with server([binary, "serve", mf, "--port", "0", "--low-memory", "--voices-dir", root], env) as port:
+            with contextlib.closing(connect(port)) as conn:
+                error(request(conn, "/health", headers={}), 401, "invalid_api_key")
+                assert success(request(conn, "/health")) == {"status": "ok"}
+        print("API key from the environment passed")
+
+
+if __name__ == "__main__":
+    main()

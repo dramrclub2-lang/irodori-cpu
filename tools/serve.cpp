@@ -1,4 +1,4 @@
-// The commands worker and say.
+// The commands worker, say and serve.
 //
 //   irodori-cpu worker MODEL [--add-voice NAME=FILE]... [--low-memory] [--threads N] [--precision P[,PART=P]...] [request options]
 //   irodori-cpu say MODEL --text TEXT -o OUT.wav [--voice FILE|none] [--low-memory] [--threads N] [--precision P] [request options]
@@ -12,6 +12,7 @@
 // Messages about the run go to stderr.
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -25,6 +26,7 @@
 #include "error.h"
 #include "models.h"
 #include "serve.h"
+#include "server.h"
 #include "json.h"
 #include "options.h"
 #include "synthesizer.h"
@@ -42,21 +44,14 @@ std::vector<int16_t> pcm16(const float * samples, size_t n) {
     return out;
 }
 
-/** The command line: the program's own flags, and the request options as text until the model says their types. */
-struct CommandLine {
-    std::string model, text, out, voice;
-    std::map<std::string, std::string> voices;
-    std::vector<std::pair<std::string, std::string>> flags;  // option name, its text ("" for a boolean alone)
-    int threads = 0;
-    bool low_memory = false;
-    Precisions precision;
-};
-
 CommandLine parse(int argc, char ** argv) {
-    if (argc < 3) throw std::runtime_error("usage: irodori-cpu worker|say MODEL [options]");
+    const bool server = std::string(argv[1]) == "serve";
+    if (argc < 3) throw std::runtime_error(server ? "usage: irodori-cpu serve MODEL [MODEL] [options]" : "usage: irodori-cpu worker|say MODEL [options]");
     CommandLine o;
     o.model = argv[2];
-    for (int i = 3; i < argc; i++) {
+    int i = 3;
+    if (server && i < argc && argv[i][0] != '-') o.second_model = argv[i++];
+    for (; i < argc; i++) {
         std::string a = argv[i], inline_value;
         bool has_inline = false;
         if (const size_t eq = a.find('='); a.rfind("--", 0) == 0 && eq != std::string::npos) {
@@ -69,7 +64,32 @@ CommandLine parse(int argc, char ** argv) {
             if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
             return argv[++i];
         };
-        if (a == "--add-voice") {
+        if (server && a == "--host") {
+            o.http.host = value();
+            if (o.http.host.empty()) throw std::runtime_error("--host needs an address");
+        } else if (server && a == "--port") {
+            const auto v = value();
+            const auto result = std::from_chars(v.data(), v.data() + v.size(), o.http.port);
+            if (result.ec != std::errc{} || result.ptr != v.data() + v.size() || o.http.port < 0 || o.http.port > 65535) {
+                throw std::runtime_error("--port takes an integer from 0 to 65535");
+            }
+        } else if (server && a == "--cors-origin") {
+            o.http.origins.push_back(value());
+            if (o.http.origins.back().empty()) throw std::runtime_error("--cors-origin needs an origin");
+        } else if (server && a == "--api-key-file") {
+            o.key_file = value();
+            if (o.key_file.empty()) throw std::runtime_error("--api-key-file needs a file");
+        } else if (server && a == "--api-key") {
+            throw std::runtime_error("use --api-key-file or IRODORI_CPU_API_KEY");
+        } else if (server && a == "--voices-dir") {
+            o.voices_dir = value();
+            if (o.voices_dir.empty()) throw std::runtime_error("--voices-dir needs a directory");
+        } else if (server && a == "--model-alias") {
+            const auto v = value();
+            const size_t eq = v.find('=');
+            if (eq == v.npos || !eq || eq + 1 == v.size()) throw std::runtime_error("--model-alias takes NAME=MODEL");
+            if (!o.aliases.emplace(v.substr(0, eq), v.substr(eq + 1)).second) throw std::runtime_error("duplicate model alias");
+        } else if (a == "--add-voice") {
             const std::string v = value();
             const size_t eq = v.find('=');
             if (eq == std::string::npos || eq == 0) throw std::runtime_error("--add-voice takes NAME=FILE");
@@ -81,9 +101,9 @@ CommandLine parse(int argc, char ** argv) {
             o.threads = std::stoi(value());
         } else if (a == "--precision") {
             o.precision = parse_precisions(value());
-        } else if (a == "--text") {
+        } else if (!server && a == "--text") {
             o.text = value();
-        } else if (a == "-o") {
+        } else if (!server && a == "-o") {
             o.out = value();
         } else if (a == "--voice" && std::string(argv[1]) == "say") {
             o.voice = value();
@@ -100,7 +120,8 @@ CommandLine parse(int argc, char ** argv) {
     return o;
 }
 
-/** The flags as option values, each checked against the model, so that a wrong one stops the program before it serves. */
+}  // namespace
+
 Values flag_values(const CommandLine & o, const Options & options) {
     Values values;
     for (const auto & [name, text] : o.flags) {
@@ -111,6 +132,8 @@ Values flag_values(const CommandLine & o, const Options & options) {
     }
     return values;
 }
+
+namespace {
 
 /** ,"stages":{"text":[seconds, multiply-adds],...}, for bench/'s shares of the peak. */
 std::string stages_json(const StageCounts & s) {
@@ -225,7 +248,7 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
 int serve(int argc, char ** argv) {
     const std::string command = argv[1];
     try {
-        const CommandLine o = parse(argc, argv);
+        CommandLine o = parse(argc, argv);
         // Before the threads start, so that they share one arena that gives its freed memory back.
         if (o.low_memory) configure_low_memory_allocator();
         if (o.threads > 0) set_threads(o.threads);
@@ -233,6 +256,7 @@ int serve(int argc, char ** argv) {
         const Kernels kernels = select_kernels(o.precision, &why);
         std::fprintf(stderr, "kernels: %s (%s), %s, %d threads%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
                      o.low_memory ? ", low-memory" : "");
+        if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));
         Synthesizer synth(model, kernels, o.precision, o.low_memory);
         const Options options(model, synth);

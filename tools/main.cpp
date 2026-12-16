@@ -15,6 +15,7 @@ namespace {
 const char * kUsage =
     "usage: irodori-cpu COMMAND ...\n"
     "  worker MODEL [options]           answers JSON Lines on stdin as speech.cpp's speech worker does\n"
+    "  serve MODEL [MODEL] [options]    serves OpenAI's speech API over HTTP on 127.0.0.1:8080\n"
     "  say MODEL --text TEXT -o OUT.wav speaks a text into a WAVE file\n"
     "  pull NAME[:TYPE]...              fetches models and prints their paths\n"
     "  voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf\n"
@@ -27,7 +28,7 @@ const char * kUsage =
 
 int main(int argc, char ** argv) {
     const std::string command = argc > 1 ? argv[1] : "";
-    if (command == "worker" || command == "say") return irodori::serve(argc, argv);
+    if (command == "worker" || command == "say" || command == "serve") return irodori::serve(argc, argv);
     try {
         if (command == "--version" || command == "version") {
             std::printf("irodori-cpu %s\n", IRODORI_CPU_VERSION);
