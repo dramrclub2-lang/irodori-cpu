@@ -8,8 +8,10 @@ Muse. Earlier versions of the model are not read.
 ## What it is for
 
 - Throughput, not latency: what counts is when a sentence, or the last of many, is done. Sentences are synthesized one
-  after another, each in one pass. The worker sends a sentence's audio as the codec's time chunks finish, in order, as
-  speech.cpp sends Irodori-TTS's windows, where it costs the throughput nothing; nothing comes before the sampling ends.
+  after another, each in one pass; with `--parallel N` the worker and serve synthesize N requests at once, each on a
+  lane of its own (a Synthesizer that shares the packed weights) and a group of threads() / N threads. The worker
+  sends a sentence's audio as the codec's time chunks finish, in order, as speech.cpp sends Irodori-TTS's windows,
+  where it costs the throughput nothing; nothing comes before the sampling ends.
 - Memory is spent for speed: the weights are packed once and kept, with the buffers of the longest sentence so far.
   `--low-memory` packs each stage's weights when it runs and frees them after, for those who need the memory more.
 - A voice is computed once: what the reference recording gives is kept in a voice file and reused for every sentence.
@@ -66,7 +68,8 @@ Muse. Earlier versions of the model are not read.
 - `src/sampler.*`: the steps: MeanFlow, or the rectified flow with speech.cpp's guidance (its branches, scales, time
   ranges, schedule, rescale, truncation and speaker noise), and the noise of a seed.
 - `src/linear.*`: linear layers packed once for the kernels at a precision, and the small shared operations.
-- `src/parallel.*`: `parallel_for`, on threads kept for the run, which sleep between calls. `src/cores.*`: how many
+- `src/parallel.*`: `parallel_for`, on threads kept for the run, which sleep between calls, and the thread groups of
+  `--parallel`, a pool of their own for each synthesis at once. `src/cores.*`: how many
   threads a run takes by default: the physical cores it may run on, capped by its cgroup's cpu.max.
 - `src/pages.*`: memory of 2 MiB or more mapped on its own in huge pages, for the packed weights and the large buffers.
 - `src/text-normalizer.*` (v5's normalization, its tags kept as written), `src/unicode.*` (NFKC of Unicode 15.0, as
@@ -123,6 +126,7 @@ Muse. Earlier versions of the model are not read.
   `signature-check` and `update-check` check what `update` checks a release with, on `tests/data/signature`, which
   `tests/make-signature-data.py` writes: Wycheproof's P-256 vectors, OpenSSL's verdicts, SHA-512 digests, SSH
   signatures of throwaway keys and fake releases. `serve-check.py` sends serve valid and broken requests,
+  `worker-check.py` the worker's `--parallel`, `parallel-check` the thread groups,
   `stream-check.py` (on `stream-encode`) checks FLAC lossless and the 24 kHz PCM, `opus-check` decodes Opus with ffmpeg
   and measures its SNR, `audio-check` does so for MP3 and AAC (with lame and Apple's decoder where present), and
   `sentences-check` the sentence boundaries.
@@ -923,6 +927,24 @@ close to the official ones as before (42.4 dB at the lowest on v5-Small-MF, 38.9
 0.44 s (RTFx 7.949, peak 886 MiB), but its states fell to 26.1 and 22.0 dB, below `text-check`'s 30, and the CER over
 the 280 takes rose from 162 errors to 183 (1.92 to 2.17%), one take reading 嵐山 as 阿弥陀寺. One scale for each row
 loses to the encoder's few large channels; a scale for each block of 32 inputs (Gemini's proposal) is untried.
+
+### Several syntheses at once (ROADMAP.md 6)
+
+`--parallel N` on the development machine (c4d-highcpu-4, booted 2026-12-16 02:57 UTC, ab96d78, steal 0%): the 20
+sentences (152.0 s of speech) sent to the worker at once (`bench/worker-bench.py --at-once`), v5-Small-MF's Q8_0 file at
+int8, 2 rounds of each alternately. RTFx is the speech over the wall time from the first request to the last end; the
+audio of every run was the same byte for byte.
+
+| Run | RTFx | Peak memory |
+|---|---|---|
+| `--parallel 1 --threads 2` (the default threads here) | 10.74, 10.75 | 898 MiB |
+| `--parallel 1 --threads 4` | 11.58, 11.58 | 916 MiB |
+| `--parallel 2 --threads 4` (2 each) | 12.25, 11.82 | 1,109 MiB |
+| `--parallel 2 --threads 2` (1 each) | 10.83, 10.75 | 1,089 MiB |
+| `--parallel 4 --threads 4` (1 each) | 12.15, 12.13 | 1,272 to 1,287 MiB |
+
+On two cores the lanes gain 2 to 6% for about 190 MiB each; how far they gain on 8, 16 and 32 threads, from which the
+rule for N would follow, waits for a VM with more cores than the project's 12-vCPU quota allows beside the others.
 
 ### Open questions
 

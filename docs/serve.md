@@ -47,7 +47,7 @@ curl --fail-with-body http://127.0.0.1:8080/v1/audio/speech \
 irodori-cpu serve irodori-tts-v5-mf irodori-tts-v5 --model-alias tts-1=irodori-tts-v5-mf
 ```
 
-モデルには GGUF ファイルのパスも指定できます。`--threads`、`--precision`、`--low-memory` は [worker と共通](options.md#コマンドのオプション)です。`--steps 8` のように起動時に指定した値は、全モデルのリクエストの既定値になります。どちらかが受け付けないオプションは、リクエストで指定してください。
+モデルには GGUF ファイルのパスも指定できます。`--threads`、`--precision`、`--low-memory`、`--parallel` は [worker と共通](options.md#コマンドのオプション)です。`--parallel N` では、届いた順に N 個のリクエストを同時に合成します。`--steps 8` のように起動時に指定した値は、全モデルのリクエストの既定値になります。どちらかが受け付けないオプションは、リクエストで指定してください。
 
 - `GET /v1/models` は、読み込んだモデルと別名、登録した声、受け付けるオプションの一覧(`options`、worker の `ready` と同じ形)を返します。`GET /v1/models/tts-1` のように名前を指定すると、そのモデルの情報を返します。
 - `GET /health` は、合成中も `{"status":"ok"}` を返します。
