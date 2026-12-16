@@ -20,4 +20,7 @@ std::string json_string(const std::string & s);
 
 std::string base64(const uint8_t * data, size_t n);
 
+/** The bytes of standard base64 with its padding; anything else throws std::invalid_argument, saying what is wrong. */
+std::string base64_decode(const std::string & text);
+
 }  // namespace irodori

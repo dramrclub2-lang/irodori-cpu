@@ -22,6 +22,7 @@
 #include "speaking.h"
 #include "speech-output.h"
 #include "unicode.h"
+#include "wav.h"
 
 namespace irodori {
 namespace {
@@ -75,7 +76,7 @@ struct Model {
 
     Model(const std::string & argument, const CommandLine & o, const Kernels & kernels)
         : file(model_file(argument)), synth(file, kernels, o.precision, o.low_memory), options(file, synth),
-          defaults(flag_values(o, options)), id(synth.meanflow() ? "irodori-tts-v5-mf" : "irodori-tts-v5") {
+          defaults(flag_values(o, options, true)), id(synth.meanflow() ? "irodori-tts-v5-mf" : "irodori-tts-v5") {
         if (synth.sample_rate() != 48000) throw std::runtime_error("serve takes a 48 kHz model");
         voices.emplace("none", Voice{});
         for (const auto & [name, path] : o.voices) voices.emplace(name, synth.load_voice(path));
@@ -199,6 +200,28 @@ private:
     std::vector<bool> busy_;
 };
 
+/** The speech a request continues: "original_audio", a WAVE file as base64, or none. */
+std::shared_ptr<const Preceding> original_audio(const std::string & text) {
+    std::string bytes;
+    try {
+        bytes = base64_decode(text);
+    } catch (const std::invalid_argument & e) {
+        throw RequestError("invalid_argument", std::string("original_audio is not base64: ") + e.what() + "; give a WAVE file as base64", "original_audio");
+    }
+    if (bytes.size() < 12 || bytes.compare(0, 4, "RIFF") != 0 || bytes.compare(8, 4, "WAVE") != 0) {
+        throw RequestError("invalid_argument", "original_audio is not a WAVE file; give one of 16-, 24- or 32-bit PCM or 32-bit float as base64", "original_audio");
+    }
+    auto preceding = std::make_shared<Preceding>();
+    try {
+        const Wav wav = parse_wav(bytes, "original_audio");
+        preceding->samples = wav.mono();
+        preceding->sample_rate = wav.sample_rate;
+    } catch (const std::runtime_error & e) {
+        throw RequestError("invalid_argument", e.what(), "original_audio");
+    }
+    return preceding;
+}
+
 std::string take(Values & fields, const std::string & key, const std::string & fallback) {
     auto item = fields.extract(key);
     if (!item || std::holds_alternative<std::nullptr_t>(item.mapped())) return fallback;
@@ -225,6 +248,14 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
         if (!n || (*n != 24000 && *n != 48000)) throw RequestError("invalid_argument", "sample_rate takes 24000 or 48000", "sample_rate");
         rate = (int) *n;
     }
+    // The speech the input continues, whose words original_text gives.
+    std::shared_ptr<const Preceding> preceding;
+    if (fields.count("original_audio") && !std::holds_alternative<std::nullptr_t>(fields.at("original_audio"))) {
+        const std::string audio = take(fields, "original_audio", "");
+        if (!model.synth.continues()) throw RequestError("unsupported", "this model continues no speech; leave out original_audio", "original_audio");
+        preceding = original_audio(audio);
+    }
+    fields.erase("original_audio");
     Values values = model.defaults;
     for (const auto & [name, value] : fields) {
         if (!model.options.known(name)) model.options.check(name, value);
@@ -239,6 +270,7 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
     std::random_device device;
     const uint64_t seed = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
     auto request = model.options.request(input, values, seed);
+    request.preceding = preceding;
     SpeechOutput output(reply, format, rate, stream == "sse", request.seed);
     if (!turn.wait()) return;
     // With --parallel each slot runs on its own group of threads; alone, on the process's.
@@ -264,6 +296,7 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
         speak_text(model.lane(turn.slot()), request, input, found->second, found->first == "none", Split::Sentences, send);
     } catch (const RequestError & e) {
         if (e.option == "text") throw RequestError(e.code, e.what(), "input");
+        if (e.option == "audio") throw RequestError(e.code, e.what(), "original_audio");
         throw;
     }
     if (failure) std::rethrow_exception(failure);

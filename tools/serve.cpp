@@ -1,12 +1,15 @@
 // The commands worker, say and serve.
 //
 //   irodori-cpu worker MODEL [--add-voice NAME=FILE]... [--low-memory] [--threads N] [--precision P[,PART=P]...] [request options]
-//   irodori-cpu say MODEL --text TEXT -o OUT.wav [--voice FILE|none] [--low-memory] [--threads N] [--precision P] [request options]
+//   irodori-cpu say MODEL --text TEXT -o OUT.wav [--voice FILE|none] [--original-audio FILE --original-text TEXT] [--low-memory]
+//                   [--threads N] [--precision P] [request options]
 //   irodori-cpu options MODEL [--json]
 //
 // The worker reads JSON Lines on stdin and answers on stdout as speech.cpp's `speech worker` does for synthesis: a
 // `ready` line, then for each {"type":"synthesize","id","text","voice",...options} its `chunk` lines (base64 of 16-bit
-// little-endian mono samples at the model's rate) and one `end` or `error`. The options are speech.cpp's, by its names
+// little-endian mono samples at the model's rate) and one `end` or `error`. A continuation is the `chunk` lines of the
+// speech it follows ({"type":"chunk","id","seq":0,1,...,"pcm"}), which may interleave with other requests' lines, then
+// its synthesize with their "sample_rate" and the speech's words as original_text. The options are speech.cpp's, by its names
 // (src/options.cpp lists them); given as flags in kebab-case (--cfg-scale-text 4) they are the default of every
 // request. The voice files are those `speech voice` writes. --precision chooses what the DiT's and the codec's matrix
 // products multiply, f32|bf16|int8, int8 by default, then each part set apart (src/kernels.h's Precisions). MODEL is a .gguf file or a model's name, fetched the first time (tools/models.h).
@@ -18,6 +21,7 @@
 #include <condition_variable>
 #include <deque>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -28,6 +32,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -124,6 +129,9 @@ CommandLine parse(int argc, char ** argv) {
             o.out = value();
         } else if (a == "--voice" && std::string(argv[1]) == "say") {
             o.voice = value();
+        } else if (a == "--original-audio" && std::string(argv[1]) == "say") {
+            o.original_audio = value();
+            if (o.original_audio.empty()) throw std::runtime_error("--original-audio needs a WAVE file");
         } else if (a.rfind("--", 0) == 0) {
             std::string name = a.substr(2);
             std::replace(name.begin(), name.end(), '-', '_');
@@ -139,10 +147,12 @@ CommandLine parse(int argc, char ** argv) {
 
 }  // namespace
 
-Values flag_values(const CommandLine & o, const Options & options) {
+Values flag_values(const CommandLine & o, const Options & options, bool defaults) {
     Values values;
     for (const auto & [name, text] : o.flags) {
         if (!options.known(name)) throw std::runtime_error("no option --" + name);
+        // A request's original_text goes with the speech it continues, which only that request gives.
+        if (defaults && name == "original_text") throw std::runtime_error("--original-text is the words of one request's speech; give it in the request");
         const JsonScalar v = text.empty() && options.boolean(name) ? JsonScalar(true) : options.parse(name, text);
         options.check(name, v);
         values[name] = v;
@@ -271,8 +281,69 @@ private:
     bool closed_ = false;
 };
 
+/** The chunks of a request that has not had its synthesize, the speech it continues. */
+struct Collecting {
+    int64_t next_seq = 0;
+    std::vector<int16_t> pcm;
+};
+
+/** A whole number from `least` to INT_MAX, or none. */
+std::optional<int64_t> whole_number(const JsonScalar & v, int64_t least) {
+    const double * d = std::get_if<double>(&v);
+    if (!d || *d != std::floor(*d) || *d < (double) least || *d > (double) INT_MAX) return std::nullopt;
+    return (int64_t) *d;
+}
+
+std::string excerpt(const JsonScalar & v) {
+    if (const auto * s = std::get_if<std::string>(&v)) return json_string(s->size() > 40 ? s->substr(0, 40) + "..." : *s);
+    if (const auto * b = std::get_if<bool>(&v)) return *b ? "true" : "false";
+    if (const auto * d = std::get_if<double>(&v)) {
+        char n[32];
+        std::snprintf(n, sizeof n, "%g", *d);
+        return n;
+    }
+    return "null";
+}
+
+/** Adds a chunk's audio to `c`, as speech.cpp's worker reads one, or throws RequestError naming the member at fault. */
+void read_chunk(const std::map<std::string, JsonScalar> & message, Collecting & c) {
+    for (const auto & [key, value] : message) {
+        if (key != "type" && key != "id" && key != "seq" && key != "pcm") {
+            throw RequestError("invalid_argument", "chunk has no member \"" + key + "\"; its members are type, id, seq and pcm", key);
+        }
+    }
+    const auto seq = message.find("seq");
+    if (seq == message.end()) throw RequestError("invalid_argument", "the message has no \"seq\", the chunk's number in its request", "seq");
+    const std::optional<int64_t> n = whole_number(seq->second, 0);
+    if (!n) throw RequestError("invalid_argument", "\"seq\" is " + excerpt(seq->second) + "; give the chunk's number in its request as a whole number from 0", "seq");
+    if (*n != c.next_seq) {
+        throw RequestError("invalid_argument", "the chunk's \"seq\" is " + std::to_string(*n) + " where " + std::to_string(c.next_seq) +
+                                                   " comes next; send a request's chunks in order from 0",
+                           "seq");
+    }
+    const auto pcm = message.find("pcm");
+    const std::string * text = pcm == message.end() ? nullptr : std::get_if<std::string>(&pcm->second);
+    if (!text) {
+        throw RequestError("invalid_argument",
+                           pcm == message.end() ? "the chunk has no \"pcm\", its audio as base64 of 16-bit little-endian samples"
+                                                : "\"pcm\" is " + excerpt(pcm->second) + "; give it as a string",
+                           "pcm");
+    }
+    std::string bytes;
+    try {
+        bytes = base64_decode(*text);
+    } catch (const std::invalid_argument & e) {
+        throw RequestError("invalid_argument", std::string("the chunk's \"pcm\" is not base64: ") + e.what(), "pcm");
+    }
+    if (bytes.size() % 2 != 0) throw RequestError("invalid_argument", "the chunk's \"pcm\" holds an odd number of bytes; it is 16-bit samples", "pcm");
+    const size_t at = c.pcm.size();
+    c.pcm.resize(at + bytes.size() / 2);
+    for (size_t i = 0; i < bytes.size() / 2; i++) c.pcm[at + i] = (int16_t) (uint16_t) ((uint8_t) bytes[2 * i] | (uint8_t) bytes[2 * i + 1] << 8);
+    c.next_seq++;
+}
+
 int worker(const CommandLine & o, Synthesizer & synth, const Options & options, const Gguf & model) {
-    const Values defaults = flag_values(o, options);
+    const Values defaults = flag_values(o, options, true);
     std::map<std::string, Voice> voices;
     voices["none"] = Voice{};
     for (const auto & [name, path] : o.voices) voices[name] = synth.load_voice(path);
@@ -288,14 +359,22 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
     if (o.parallel > 1) lanes.emplace(synth, o.parallel, lane_threads(o.parallel));
     say("{\"type\":\"ready\",\"protocol\":4" + information + "}");
     std::random_device device;
+    // The requests collecting chunks, and the ids of those answered while they did, whose later chunks are dropped up
+    // to their synthesize, which frees the id, or a chunk 0, which starts a new request under it.
+    std::map<std::string, Collecting> collecting;
+    std::set<std::string> dropping;
     for (std::string line; std::getline(std::cin, line);) {
         if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
         std::string id;
+        bool named = true;  // whether an error names the request, which a line under an id in flight does not
         try {
-            const auto request = parse_flat_object(line);
+            auto request = parse_flat_object(line);
+            for (auto it = request.begin(); it != request.end();) {
+                it = std::holds_alternative<std::nullptr_t>(it->second) ? request.erase(it) : std::next(it);
+            }
             const auto member = [&](const char * key) -> const JsonScalar * {
                 const auto it = request.find(key);
-                return it == request.end() || std::holds_alternative<std::nullptr_t>(it->second) ? nullptr : &it->second;
+                return it == request.end() ? nullptr : &it->second;
             };
             const JsonScalar * id_value = member("id");
             if (!id_value || !std::holds_alternative<std::string>(*id_value)) throw RequestError("invalid_argument", "a request needs a string id", "id");
@@ -303,20 +382,71 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
             const JsonScalar * type = member("type");
             if (!type || !std::holds_alternative<std::string>(*type)) throw RequestError("invalid_argument", "a request needs a type", "type");
             const std::string kind = std::get<std::string>(*type);
-            if (kind == "cancel") continue;
+            if (kind == "cancel") {
+                // A request collecting chunks ends at once; the others have had their answer, as requests run in turn.
+                if (collecting.erase(id)) {
+                    dropping.insert(id);
+                    say("{\"type\":\"cancelled\",\"id\":" + json_string(id) + "}");
+                }
+                continue;
+            }
+            if (kind == "chunk") {
+                if (dropping.count(id)) {
+                    const JsonScalar * seq = member("seq");
+                    if (!seq || whole_number(*seq, 0) != std::optional<int64_t>(0)) continue;
+                    dropping.erase(id);
+                }
+                if (!synth.continues()) {
+                    dropping.insert(id);
+                    throw RequestError("unsupported", model.str("general.name") + " continues no speech, so it takes synthesize alone; chunk needs a model that continues audio",
+                                       "type");
+                }
+                try {
+                    read_chunk(request, collecting[id]);
+                } catch (const RequestError &) {
+                    collecting.erase(id);
+                    dropping.insert(id);
+                    throw;
+                }
+                continue;
+            }
+            if (collecting.count(id) && kind != "synthesize") {
+                named = false;
+                throw RequestError("invalid_argument", "a request under the id " + json_string(id) + " has not had its answer; give the " + kind +
+                                                           " an id that no request in flight has",
+                                   "id");
+            }
             if (kind == "info") {
                 say("{\"type\":\"end\",\"id\":" + json_string(id) + information + "}");
                 continue;
             }
-            if (kind != "synthesize") {
-                throw RequestError("unsupported",
-                                   kind == "chunk" ? "irodori-cpu does not continue preceding speech" : "this worker answers synthesize and info", "type");
+            if (kind != "synthesize") throw RequestError("unsupported", "this worker answers chunk, synthesize, info and cancel", "type");
+            // A synthesize ends the chunks under its id: the speech it continues, or a refused request's, which it frees.
+            if (dropping.erase(id)) continue;
+            std::optional<Collecting> chunks;
+            if (const auto it = collecting.find(id); it != collecting.end()) {
+                chunks = std::move(it->second);
+                collecting.erase(it);
+            }
+            int sample_rate = 0;
+            if (const JsonScalar * rate = member("sample_rate")) {
+                if (!chunks) {
+                    throw RequestError("invalid_argument",
+                                       "synthesize has \"sample_rate\", the rate of the chunks' audio, without chunks before it; send the speech it "
+                                       "continues as chunk lines under its id, or leave out sample_rate",
+                                       "sample_rate");
+                }
+                const std::optional<int64_t> n = whole_number(*rate, 1);
+                if (!n) throw RequestError("invalid_argument", "\"sample_rate\" is " + excerpt(*rate) + "; give the rate of the chunks' audio in Hz as a whole number from 1", "sample_rate");
+                sample_rate = (int) *n;
+            } else if (chunks) {
+                throw RequestError("invalid_argument", "the message has no \"sample_rate\", the rate of the chunks' audio in Hz", "sample_rate");
             }
             const JsonScalar * text = member("text");
             if (!text || !std::holds_alternative<std::string>(*text)) throw RequestError("invalid_argument", "a synthesis needs a text", "text");
             Values values = defaults;
             for (const auto & [key, value] : request) {
-                if (key != "type" && key != "id" && key != "text") values[key] = value;
+                if (key != "type" && key != "id" && key != "text" && key != "sample_rate") values[key] = value;
             }
             const auto voice = values.find("voice");
             if (voice == values.end() || !std::holds_alternative<std::string>(voice->second)) {
@@ -325,14 +455,26 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
             const auto found = voices.find(std::get<std::string>(voice->second));
             if (found == voices.end()) throw RequestError("invalid_argument", "no voice named " + std::get<std::string>(voice->second) + " was added", "voice");
             const uint64_t drawn = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
-            Job job{id, options.request(std::get<std::string>(*text), values, drawn), &found->second, found->first == "none"};
+            Request r = options.request(std::get<std::string>(*text), values, drawn);
+            // The audio of the chunks, where they hold some, is the speech the synthesis continues.
+            if (chunks && !chunks->pcm.empty()) {
+                auto preceding = std::make_shared<Preceding>();
+                preceding->samples.resize(chunks->pcm.size());
+                for (size_t i = 0; i < chunks->pcm.size(); i++) preceding->samples[i] = (float) chunks->pcm[i] / 32768.0f;
+                preceding->sample_rate = sample_rate;
+                r.preceding = std::move(preceding);
+            }
+            Job job{id, std::move(r), &found->second, found->first == "none"};
             if (lanes) lanes->push(std::move(job));
             else speak(synth, job);
         } catch (const RequestError & e) {
-            say(error_line(id, e.code, e.option, e.what()));
+            say(error_line(named ? id : "", e.code, e.option, e.what()));
         } catch (const std::exception & e) {
-            say(error_line(id, "internal", "", e.what()));
+            say(error_line(named ? id : "", "internal", "", e.what()));
         }
+    }
+    for (const auto & entry : collecting) {
+        say(error_line(entry.first, "invalid_argument", "", "stdin closed before the request's synthesize line, so the speech its chunks begin was not made"));
     }
     return 0;
 }
@@ -396,7 +538,14 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
     const bool none = o.voice.empty() || o.voice == "none";
     const Voice voice = none ? Voice{} : synth.load_voice(o.voice);
     synth.release_speaker_encoder();
-    const Request r = options.request(o.text, flag_values(o, options), 0);
+    Request r = options.request(o.text, flag_values(o, options, false), 0);
+    if (!o.original_audio.empty()) {
+        const Wav wav = read_wav(o.original_audio);
+        auto preceding = std::make_shared<Preceding>();
+        preceding->samples = wav.mono();
+        preceding->sample_rate = wav.sample_rate;
+        r.preceding = std::move(preceding);
+    }
     std::vector<float> samples;
     const Spoken spoken = speak_text(synth, r, o.text, voice, none, Split::Refused,
                                      [&](const float * s, int64_t n) { samples.insert(samples.end(), s, s + n); });
@@ -404,8 +553,12 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
     write_wav(o.out, samples, synth.sample_rate());
     const double seconds = (double) samples.size() / synth.sample_rate();
     const double total = result.text_seconds + result.sampling_seconds + result.codec_seconds;
-    std::fprintf(stderr, "%.2f s of speech, %d frames, %lld tokens: text %.3f s, sampling %.3f s, codec %.3f s, RTFx %.2f\n", seconds, result.frames,
-                 (long long) result.tokens, result.text_seconds, result.sampling_seconds, result.codec_seconds, seconds / total);
+    // The text's seconds are all before the sampling, of which a continuation's audio takes its own.
+    const double history = result.stages.seconds[(int) Stage::History];
+    char encoded[48] = "";
+    if (r.preceding) std::snprintf(encoded, sizeof encoded, ", history %.3f s", history);
+    std::fprintf(stderr, "%.2f s of speech, %d frames, %lld tokens: text %.3f s%s, sampling %.3f s, codec %.3f s, RTFx %.2f\n", seconds, result.frames,
+                 (long long) result.tokens, result.text_seconds - history, encoded, result.sampling_seconds, result.codec_seconds, seconds / total);
     return 0;
 }
 

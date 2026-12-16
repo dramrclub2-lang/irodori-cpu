@@ -117,7 +117,9 @@ Synthesizer::Synthesizer(const Synthesizer & base)
       duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), sampler_config_(base.sampler_config_),
       length_limits_(base.length_limits_), sample_rate_(base.sample_rate_), codec_hop_(base.codec_hop_), tail_(base.tail_),
       caption_prefix_(base.caption_prefix_), style_prefix_(base.style_prefix_), caption_max_tokens_(base.caption_max_tokens_),
-      style_max_tokens_(base.style_max_tokens_), speaker_dim_(base.speaker_dim_), latent_dim_(base.latent_dim_), tags_(base.tags_) {
+      style_max_tokens_(base.style_max_tokens_), speaker_dim_(base.speaker_dim_), latent_dim_(base.latent_dim_), tags_(base.tags_),
+      continues_(base.continues_), prefix_max_frames_(base.prefix_max_frames_), clip_frames_(base.clip_frames_),
+      decode_frames_(base.decode_frames_), prefix_lufs_(base.prefix_lufs_) {
     if (dit_) sampler_.emplace(*dit_, m_);
 }
 

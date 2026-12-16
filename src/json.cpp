@@ -230,4 +230,30 @@ std::string base64(const uint8_t * data, size_t n) {
     return out;
 }
 
+std::string base64_decode(const std::string & text) {
+    if (text.size() % 4 != 0) throw std::invalid_argument("its length is not a multiple of 4");
+    std::string out;
+    out.reserve(text.size() / 4 * 3);
+    for (size_t i = 0; i < text.size(); i += 4) {
+        uint32_t v = 0;
+        int pad = 0;
+        for (size_t j = 0; j < 4; j++) {
+            const char c = text[i + j];
+            int d = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+            if (c == '=' && i + 4 == text.size() && j >= 2) {
+                pad++;
+                d = 0;
+            } else if (d < 0 || pad > 0) {
+                throw std::invalid_argument("it holds " + (c == '=' ? std::string("padding before its end") : "a character outside base64") + " at " +
+                                            std::to_string(i + j));
+            }
+            v = v << 6 | (uint32_t) d;
+        }
+        out += (char) (v >> 16);
+        if (pad < 2) out += (char) (v >> 8 & 0xFF);
+        if (pad < 1) out += (char) (v & 0xFF);
+    }
+    return out;
+}
+
 }  // namespace irodori

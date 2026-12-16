@@ -33,7 +33,10 @@ std::vector<float> Wav::mono() const {
 Wav read_wav(const std::string & path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) throw std::runtime_error("cannot open " + path);
-    const std::string file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return parse_wav(std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()), path);
+}
+
+Wav parse_wav(const std::string & file, const std::string & path) {
     const auto * bytes = reinterpret_cast<const uint8_t *>(file.data());
     if (file.size() < 12 || std::memcmp(bytes, "RIFF", 4) != 0 || std::memcmp(bytes + 8, "WAVE", 4) != 0) {
         throw std::runtime_error(path + " is not a WAVE file");

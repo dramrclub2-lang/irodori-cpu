@@ -147,13 +147,13 @@ Dit::Prepared Dit::prepare(const Conditions & c) {
         }
     }
     p.target_start = c.target_start;
-    if (c.prefix_tokens > 0 && !prefix_loaded_) {
+    if (c.prefix_tokens > 0 && !prefix_) {
+        prefix_.emplace(m_, k_, Linears::Use::EachStep);
         for (int64_t i = 0; i < layers_; i++) {
             const std::string b = "dit.blk." + std::to_string(i) + ".";
-            linears_.add(b + "attn_k_prefix");
-            linears_.add(b + "attn_v_prefix");
+            prefix_->add(b + "attn_k_prefix");
+            prefix_->add(b + "attn_v_prefix");
         }
-        prefix_loaded_ = true;
     }
     const int64_t head_dim = dim_ / heads_;
     for (int64_t i = 0; i < layers_; i++) {
@@ -164,7 +164,7 @@ Dit::Prepared Dit::prepare(const Conditions & c) {
             const int64_t n = tokens[s];
             if (n == 0) continue;
             const std::string name = kSectionWeights[s];
-            linears_.apply_group(*rows[s], n, {{b + "attn_k_" + name, &block.k[s]}, {b + "attn_v_" + name, &block.v[s]}});
+            (s == Prepared::Prefix ? *prefix_ : linears_).apply_group(*rows[s], n, {{b + "attn_k_" + name, &block.k[s]}, {b + "attn_v_" + name, &block.v[s]}});
             std::vector<float> & ks = block.k[s];
             rms_norm(ks.data(), n * heads_, head_dim, eps_);
             for (int64_t r = 0; r < n * heads_; r++) {

@@ -26,6 +26,24 @@ ORIGIN = "https://example.org"
 KEY = secrets.token_urlsafe()
 AUTH = {"Authorization": "Bearer " + KEY}
 BASE = {"input": "はい", "voice": "none", "seed": 3}
+# The speech a continuation follows, and its words: 1.5 s of a tone, a WAVE file of 144 KB, whose base64 is over 64 KiB.
+PRECEDING = "こんにちは。"
+
+
+def tone_wave():
+    import math
+    import struct
+    samples = [int(8000 * math.sin(2 * math.pi * 220 * i / 48000)) for i in range(72000)]
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return buffer.getvalue()
+
+
+WAVE = base64.b64encode(tone_wave()).decode()
 
 
 @contextlib.contextmanager
@@ -146,12 +164,17 @@ def controls(port):
             ("voice", {"id": "none", "other": 1}, "invalid_argument"), ("voice", None, "invalid_argument"),
             ("model", 42, "invalid_argument"), ("speed", 0, "out_of_range"), ("speed", "2", "invalid_argument"),
             ("steps", 1.1, "invalid_argument"), ("instructions", [], "invalid_argument"),
-            ("voice_caption", "a", "unsupported"), ("original_audio", "x", "unsupported"),
-            ("original_text", "x", "unsupported"), ("typo", None, "unsupported"),
+            ("voice_caption", "a", "unsupported"), ("original_audio", "x", "invalid_argument"),
+            ("original_audio", 42, "invalid_argument"), ("typo", None, "unsupported"),
             ("another", True, "unsupported"), ("text", "a", "unsupported"), ("stream_format", "json", "invalid_argument"),
             ("sample_rate", 48000, "invalid_argument"), ("response_format", "bad", "unsupported"),
         ]:
             error(request(conn, body={**BASE, name: value}), code=code, param=name)
+        # A continuation takes the speech it follows and its words together, the speech as a WAVE file in base64.
+        error(request(conn, body={**BASE, "original_text": "はい"}), param="original_audio")
+        error(request(conn, body={**BASE, "original_audio": WAVE}), param="original_text")
+        for broken in (base64.b64encode(b"RIFF\0\0\0\0WAVEjunk").decode(), base64.b64encode(b"not a wave file").decode(), "", WAVE[:-1]):
+            error(request(conn, body={**BASE, "original_audio": broken, "original_text": "はい"}), param="original_audio")
         error(request(conn, body={"input": "はい"}), param="voice")
         error(request(conn, body={**BASE, "input": "はい。次。"}), param="voice")
         error(request(conn, body={**BASE, "model": RF, "voice": "me", "voice_caption": "明るい"}), param="voice_caption")
@@ -196,7 +219,7 @@ def stream(response):
         audio.extend(base64.b64decode(obj["audio"], validate=True))
 
 
-def audio(port, reference):
+def audio(port, reference, continuation):
     with contextlib.closing(connect(port)) as conn:
         def get(**values):
             return request(conn, body={**BASE, **values})
@@ -237,8 +260,12 @@ def audio(port, reference):
         while msg["type"] == "speech.audio.delta":
             msg = event(broken)
         assert msg["type"] == "error" and msg["error"]["param"] == "input" and not broken.read()
+        # A continuation's body holds its speech, over 64 KiB, and say speaks it as serve does.
+        continued = success(get(original_audio=WAVE, original_text=PRECEDING, response_format="wav"), "audio/wav")
+        assert continued == continuation and len(pcm(continued)) == len(raw) and pcm(continued) != raw
         assert success(request(conn, "/health")) == {"status": "ok"}
-    print(f"Audio passed: say == WAV == PCM48 == decoded FLAC ({len(raw) // 2} samples), PCM24, SSE, both models and repeated sentences")
+    print(f"Audio passed: say == WAV == PCM48 == decoded FLAC ({len(raw) // 2} samples), PCM24, SSE, both models, repeated sentences "
+          "and a continuation")
 
 
 def disconnect(port):
@@ -298,7 +325,18 @@ def parallel(port):
     second.join()
     assert together == alone, "a request gave other audio beside another"
     assert ended == ["short", "long"], f"the short request did not end first: {ended}"
-    print("--parallel 2: a short request ended before a long one sent first, each with the audio it gives alone")
+    # Two continuations at once, one on each lane, which builds the weights a continuation needs for itself.
+    continuation = {**BASE, "response_format": "pcm", "original_audio": WAVE, "original_text": PRECEDING}
+    with contextlib.closing(connect(port)) as conn:
+        alone["continued"] = success(request(conn, body=continuation), "audio/pcm")
+    threads = [threading.Thread(target=speak, args=(f"continued {i}", continuation)) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert together["continued 0"] == together["continued 1"] == alone["continued"], "a continuation beside another differed"
+    print("--parallel 2: a short request ended before a long one sent first, each with the audio it gives alone, and two "
+          "continuations at once gave the audio of one")
 
 
 def main():
@@ -307,17 +345,21 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         key, ref, voice = root / "key", root / "ref.wav", root / "test.voice.gguf"
+        preceding, continued = root / "preceding.wav", root / "continued.wav"
         key.write_text(KEY + "\n")
+        preceding.write_bytes(base64.b64decode(WAVE))
         env = {**os.environ, "IRODORI_CPU_API_KEY": secrets.token_urlsafe()}
         flags = ["--threads", "4", "--steps", "1", "--seconds", "0.51", "--keep-tail"]
         subprocess.run([binary, "say", mf, *flags, "--text", BASE["input"], "--seed", str(BASE["seed"]), "-o", ref], check=True)
+        subprocess.run([binary, "say", mf, *flags, "--text", BASE["input"], "--seed", str(BASE["seed"]), "--original-audio", preceding,
+                        "--original-text", PRECEDING, "-o", continued], check=True)
         subprocess.run([binary, "voice", "--threads", "4", "--model", mf, "--keep-loudness", ref, voice], check=True)
         command = [binary, "serve", mf, rf, *flags, "--port", "0", "--model-alias", "tts-1=" + MF,
                    "--voices-dir", root, "--add-voice", "me=" + str(voice), "--api-key-file", key, "--cors-origin", ORIGIN]
         with server(command, env) as port:
             protocol(port)
             controls(port)
-            audio(port, ref.read_bytes())
+            audio(port, ref.read_bytes(), continued.read_bytes())
             disconnect(port)
         with server([binary, "serve", mf, "--threads", "4", "--steps", "1", "--parallel", "2", "--port", "0",
                      "--api-key-file", key], env) as port:

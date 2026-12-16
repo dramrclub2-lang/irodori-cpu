@@ -11,7 +11,7 @@
 namespace irodori {
 
 struct CommandLine {
-    std::string model, text, out, voice;
+    std::string model, text, out, voice, original_audio;
     std::map<std::string, std::string> voices;
     std::vector<std::pair<std::string, std::string>> flags;
     int threads = 0;
@@ -24,7 +24,8 @@ struct CommandLine {
     std::map<std::string, std::string> aliases;
 };
 
-Values flag_values(const CommandLine & o, const Options & options);
+/** The request options among the command line's flags; `defaults` for those of every request of worker and serve. */
+Values flag_values(const CommandLine & o, const Options & options, bool defaults);
 
 /** The threads each of `parallel` syntheses at once runs on: the run's threads shared among them, one at least. */
 inline int lane_threads(int parallel) { return std::max(1, threads() / parallel); }

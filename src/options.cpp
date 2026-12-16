@@ -93,8 +93,9 @@ Options::Options(const Gguf & m, const Synthesizer & synth) : synth_(synth) {
         {"cfg_min_t_voice_caption", rf && caption, {Type::Float, 0, 1, false, {}}},
         {"cfg_scale_tag", rf && tags, {Type::Float, 0, FLT_MAX, false, {}}},
         {"cfg_min_t_tag", rf && tags, {Type::Float, 0, 1, false, {}}},
-        // A continuation of preceding speech, which irodori-cpu does not run.
-        {"original_text", false, {Type::String, -inf, inf, false, {}}},
+        // The words of the speech a continuation follows, which comes as the worker's chunks, serve's original_audio
+        // or say's --original-audio.
+        {"original_text", synth.continues(), {Type::String, -inf, inf, false, {}}},
     };
     for (const Row & r : rows) {
         Spec s = r.spec;
@@ -178,7 +179,7 @@ bool Options::boolean(const std::string & name) const { return known(name) && sp
 void Options::check(const std::string & name, const JsonScalar & value) const {
     const auto it = specs_.find(name);
     if (it == specs_.end() || !it->second.taken) {
-        const std::string why = name == "original_text"     ? "; irodori-cpu does not continue preceding speech"
+        const std::string why = name == "original_text"     ? "; it continues no speech"
                                 : name == "voice_caption"   ? "; this model was not trained with voice captions, so choose the voice with a reference"
                                 : it == specs_.end()        ? ""
                                 : !synth_.meanflow()        ? ""
@@ -226,6 +227,7 @@ Request Options::request(const std::string & text, const Values & values, uint64
     if (has("speed")) r.length.speed = num("speed");
     if (has("instructions")) r.style = str("instructions");
     if (has("voice_caption")) r.caption = str("voice_caption");
+    if (has("original_text")) r.original_text = str("original_text");
     TailCut tail = synth_.default_tail();
     if (has("keep_tail")) tail.keep = std::get<bool>(values.at("keep_tail"));
     if (has("tail_window_size")) tail.window = (int) num("tail_window_size");

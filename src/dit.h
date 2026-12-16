@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -100,7 +101,9 @@ private:
     float eps_, theta_;
     Linears linears_;
     std::map<std::pair<float, float>, std::vector<Modulation>> modulations_;
-    bool prefix_loaded_ = false;
+    // A continuation's projections of the prefix, loaded by the first: a Linears of the Dit's own, since linears_ is
+    // shared with the Dits of the syntheses beside it (--parallel), which read it while this one would add to it.
+    std::optional<Linears> prefix_;
     int64_t rope_frames_ = 0, rope_start_ = 0;
     std::vector<float> rope_;  // cached interleaved [cos, sin] pairs for frames [rope_start_, rope_start_ + rope_frames_), head_dim
     // Step work buffers kept between steps and sentences to avoid faulting ~15 MB of pages per step.

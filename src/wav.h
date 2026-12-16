@@ -20,6 +20,9 @@ struct Wav {
 // 16-, 24- or 32-bit integer PCM or 32-bit float; anything else throws.
 Wav read_wav(const std::string & path);
 
+// A WAVE file's bytes, as read_wav() reads a file; its messages call it `name`.
+Wav parse_wav(const std::string & bytes, const std::string & name);
+
 inline int16_t pcm16(float s) {
     return (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, s)) * 32767.0f);
 }

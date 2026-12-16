@@ -24,7 +24,9 @@
 namespace irodori::http {
 namespace {
 
-constexpr size_t kHeaders = 16384, kBody = 65536;
+// A body holds a continuation's original_audio, a WAVE file as base64: 16 MiB takes a minute of 48 kHz 16-bit stereo,
+// the most of the preceding speech the model keeps.
+constexpr size_t kHeaders = 16384, kBody = 16 << 20;
 constexpr int kSeconds = 30, kConnections = 64;
 
 struct Closed {};
@@ -134,7 +136,7 @@ size_t admit(const Config & config, const Request & r, Fields & fields, Reply & 
     size_t n = 0;
     for (char c : length) {
         n = n * 10 + c - '0';
-        if (n > kBody) throw Error{413, "The body exceeds 64 KiB", "", "out_of_range"};
+        if (n > kBody) throw Error{413, "The body exceeds 16 MiB", "", "out_of_range"};
     }
     return n;
 }
