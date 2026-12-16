@@ -8,6 +8,12 @@
 #include "kernels.h"
 #include "numeric.h"
 
+#if defined(__clang__)
+#define UNROLL _Pragma("unroll")
+#else
+#define UNROLL _Pragma("GCC unroll 16")
+#endif
+
 namespace irodori::avx512 {
 
 // Round to nearest even as bf16_bits does, including denormals and quiet NaNs.
@@ -78,6 +84,47 @@ inline float rms_scale(const float * x, int64_t n, float eps) {
     return 1.0f / std::sqrt((float) (sum / (double) n) + eps);
 }
 
+/** The largest magnitude of n values. */
+inline float largest(const float * x, int64_t n) {
+    __m512 most[4] = {_mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps()};
+    int64_t i = 0;
+    for (; i + 64 <= n; i += 64) {
+        UNROLL for (int j = 0; j < 4; j++) most[j] = _mm512_max_ps(most[j], _mm512_abs_ps(_mm512_loadu_ps(x + i + 16 * j)));
+    }
+    for (; i < n; i += 16) most[0] = _mm512_max_ps(most[0], _mm512_abs_ps(_mm512_maskz_loadu_ps(lanes(n - i), x + i)));
+    return _mm512_reduce_max_ps(_mm512_max_ps(_mm512_max_ps(most[0], most[1]), _mm512_max_ps(most[2], most[3])));
+}
+
+inline __m512 inverse_scale(float most) { return _mm512_set1_ps(most > 0 ? 127.0f / most : 0.0f); }
+
+inline __m512i quantize(__m512 v, __m512 inverse) {
+    return _mm512_cvt_roundps_epi32(_mm512_mul_ps(v, inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+}
+
+// vpdpbusd multiplies unsigned bytes: q + 128, whose extra 128 times the weights' sum is taken off.
+inline __m128i quantize_16(__m512 v, __m512 inverse) {
+    return _mm_xor_si128(_mm512_cvtepi32_epi8(quantize(v, inverse)), _mm_set1_epi8((char) 0x80));
+}
+
+/** quantize_16() of 64 values. The packs take a quarter of each input in turn, so the 32-bit groups are put back in order. */
+inline __m512i quantize_64(const float * x, __m512 inverse) {
+    const __m512i lo = _mm512_packs_epi32(quantize(_mm512_loadu_ps(x), inverse), quantize(_mm512_loadu_ps(x + 16), inverse));
+    const __m512i hi = _mm512_packs_epi32(quantize(_mm512_loadu_ps(x + 32), inverse), quantize(_mm512_loadu_ps(x + 48), inverse));
+    const __m512i order = _mm512_setr_epi32(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+    return _mm512_xor_si512(_mm512_permutexvar_epi32(order, _mm512_packs_epi16(lo, hi)), _mm512_set1_epi8((char) 0x80));
+}
+
+/** n values whose largest magnitude is `most` as quantize_16() gives them, with zeros to whole blocks; returns their scale. */
+inline float quantize_row(const float * x, int64_t n, float most, uint8_t * u8) {
+    const __m512 inverse = inverse_scale(most);
+    int64_t i = 0;
+    for (; i + 64 <= n; i += 64) _mm512_storeu_si512(u8 + i, quantize_64(x + i, inverse));
+    for (; i < blocks(n) * kBlock; i += 16) {
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(u8 + i), quantize_16(_mm512_maskz_loadu_ps(lanes(n - i), x + i), inverse));
+    }
+    return most / 127.0f;
+}
+
 /**
  * A row of a product's input in the weight's format, by the same rounding as numeric.h's, so that the plain kernels
  * multiply the same values: BF16 pairs into bf16[even(in)], or int8 offset to unsigned into u8, padded with zeros to
@@ -95,18 +142,7 @@ inline void round_row(const Packed & w, const float * xr, uint16_t * bf16, uint8
         if (even(in) > in) bf16[in] = 0;
         return;
     }
-    __m512 most = _mm512_setzero_ps();
-    for (int64_t i = 0; i < in; i += 16) most = _mm512_max_ps(most, _mm512_abs_ps(_mm512_maskz_loadu_ps(lanes(in - i), xr + i)));
-    const float m = _mm512_reduce_max_ps(most);
-    const __m512 inverse = _mm512_set1_ps(m > 0 ? 127.0f / m : 0.0f);
-    // vpdpbusd multiplies unsigned bytes: q + 128, whose extra 128 times the weights' sum is taken off.
-    const __m128i offset = _mm_set1_epi8((char) 0x80);
-    for (int64_t i = 0; i < blocks(in) * kBlock; i += 16) {
-        const __m512 v = _mm512_maskz_loadu_ps(lanes(in - i), xr + i);
-        const __m512i q = _mm512_cvt_roundps_epi32(_mm512_mul_ps(v, inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(u8 + i), _mm_xor_si128(_mm512_cvtepi32_epi8(q), offset));
-    }
-    *scale = m / 127.0f;
+    *scale = quantize_row(xr, in, largest(xr, in), u8);
 }
 
 /**
@@ -150,15 +186,7 @@ inline void round_modulated_row(const Packed & w, const float * xr, const RmsMod
         _mm512_mask_storeu_ps(tmp + i, m, yv);
         most = _mm512_max_ps(most, _mm512_abs_ps(yv));
     }
-    const float m = _mm512_reduce_max_ps(most);
-    const __m512 inverse = _mm512_set1_ps(m > 0 ? 127.0f / m : 0.0f);
-    const __m128i offset = _mm_set1_epi8((char) 0x80);
-    for (int64_t i = 0; i < blocks(in) * kBlock; i += 16) {
-        const __m512 v = _mm512_maskz_loadu_ps(lanes(in - i), tmp + i);
-        const __m512i q = _mm512_cvt_roundps_epi32(_mm512_mul_ps(v, inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(u8 + i), _mm_xor_si128(_mm512_cvtepi32_epi8(q), offset));
-    }
-    *scale = m / 127.0f;
+    *scale = quantize_row(tmp, in, _mm512_reduce_max_ps(most), u8);
 }
 
 // sin^2 x for |x| below about 1e3: u = x / pi, r = u - round(u) in [-1/2, 1/2], then sin(pi r) by a minimax odd
@@ -251,15 +279,7 @@ inline void snake_round(const Packed & w, const float * xr, const float * a, flo
         _mm512_mask_storeu_ps(tmp + i, m, y);
         most0 = _mm512_max_ps(most0, _mm512_abs_ps(y));
     }
-    const float m = _mm512_reduce_max_ps(_mm512_max_ps(most0, most1));
-    const __m512 inverse = _mm512_set1_ps(m > 0 ? 127.0f / m : 0.0f);
-    const __m128i offset = _mm_set1_epi8((char) 0x80);
-    for (int64_t j = 0; j < blocks(in) * kBlock; j += 16) {
-        const __m512 v = _mm512_maskz_loadu_ps(lanes(in - j), tmp + j);
-        const __m512i q = _mm512_cvt_roundps_epi32(_mm512_mul_ps(v, inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(u8 + j), _mm_xor_si128(_mm512_cvtepi32_epi8(q), offset));
-    }
-    *scale = m / 127.0f;
+    *scale = quantize_row(tmp, in, _mm512_reduce_max_ps(_mm512_max_ps(most0, most1)), u8);
 }
 
 inline void snake_round_row(const Packed & w, const float * xr, const Snake & s, float * tmp, uint16_t * bf16, uint8_t * u8,

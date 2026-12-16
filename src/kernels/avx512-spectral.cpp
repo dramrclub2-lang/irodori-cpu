@@ -82,18 +82,6 @@ const uint8_t * zeros_of(int64_t n) {
     return t_spec_zeros.data();
 }
 
-/** Quantizes n floats whose max magnitude m is already known into unsigned-offset bytes, padded to whole blocks. */
-inline float quantize_u8_known(const float * v, int64_t n, float m, uint8_t * u8) {
-    const __m512 inverse = _mm512_set1_ps(m > 0 ? 127.0f / m : 0.0f);
-    const __m128i offset = _mm_set1_epi8((char) 0x80);
-    for (int64_t i = 0; i < blocks(n) * kBlock; i += 16) {
-        const __m512 x = _mm512_maskz_loadu_ps(lanes(n - i), v + i);
-        const __m512i q = _mm512_cvt_roundps_epi32(_mm512_mul_ps(x, inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(u8 + i), _mm_xor_si128(_mm512_cvtepi32_epi8(q), offset));
-    }
-    return m / 127.0f;
-}
-
 /**
  * A bin's input rows of a block in the bins' format from its values v (with max magnitude m already known for int8):
  * a real bin's one row of c; a complex bin's [Ur, -Ui] and [Ui, Ur], rb bytes apart, written in one pass without
@@ -107,7 +95,7 @@ void store_rows(const Packed & w, const float * v, bool complex, int64_t c, floa
         } else if (w.format == Format::BF16) {
             round_row(w, v, reinterpret_cast<uint16_t *>(r0), nullptr, nullptr);
         } else {
-            *scale = quantize_u8_known(v, c, m, r0);
+            *scale = quantize_row(v, c, m, r0);
         }
         return;
     }
@@ -136,17 +124,20 @@ void store_rows(const Packed & w, const float * v, bool complex, int64_t c, floa
         }
         return;
     }
-    const __m512 inverse = _mm512_set1_ps(m > 0 ? 127.0f / m : 0.0f);
-    const __m128i offset = _mm_set1_epi8((char) 0x80);
-    const __m128i zero = _mm_setzero_si128();
+    const __m512 inverse = inverse_scale(m);
     scale[0] = scale[1] = m / 127.0f;
-    for (int64_t i = 0; i < c; i += 16) {
-        const __m512i qr = _mm512_cvt_roundps_epi32(_mm512_mul_ps(_mm512_loadu_ps(v + i), inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-        const __m512i qi = _mm512_cvt_roundps_epi32(_mm512_mul_ps(_mm512_loadu_ps(v + c + i), inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-        const __m128i re = _mm_xor_si128(_mm512_cvtepi32_epi8(qr), offset);
-        const __m128i im = _mm_xor_si128(_mm512_cvtepi32_epi8(qi), offset);
+    int64_t i = 0;
+    for (; i + 64 <= c; i += 64) {
+        const __m512i re = quantize_64(v + i, inverse), im = quantize_64(v + c + i, inverse);
+        _mm512_storeu_si512(r0 + i, re);
+        _mm512_storeu_si512(r0 + c + i, _mm512_sub_epi8(_mm512_setzero_si512(), im));
+        _mm512_storeu_si512(r1 + i, im);
+        _mm512_storeu_si512(r1 + c + i, re);
+    }
+    for (; i < c; i += 16) {
+        const __m128i re = quantize_16(_mm512_loadu_ps(v + i), inverse), im = quantize_16(_mm512_loadu_ps(v + c + i), inverse);
         _mm_storeu_si128(reinterpret_cast<__m128i *>(r0 + i), re);
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(r0 + c + i), _mm_sub_epi8(zero, im));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(r0 + c + i), _mm_sub_epi8(_mm_setzero_si128(), im));
         _mm_storeu_si128(reinterpret_cast<__m128i *>(r1 + i), im);
         _mm_storeu_si128(reinterpret_cast<__m128i *>(r1 + c + i), re);
     }
@@ -237,7 +228,7 @@ void inverse_snake_round_block(Format f2, const float * const * yr, const float 
             }
         }
         for (int64_t m = 0; m < outputs; m++) {
-            scales[m] = quantize_u8_known(blk + m * c, c, _mm512_reduce_max_ps(rmax[m]), dst + m * rb);
+            scales[m] = quantize_row(blk + m * c, c, _mm512_reduce_max_ps(rmax[m]), dst + m * rb);
         }
         return;
     }

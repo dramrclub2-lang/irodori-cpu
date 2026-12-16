@@ -12,12 +12,6 @@
 #include "avx512.h"
 #include "parallel.h"
 
-#if defined(__clang__)
-#define UNROLL _Pragma("unroll")
-#else
-#define UNROLL _Pragma("GCC unroll 16")
-#endif
-
 namespace irodori {
 namespace avx512 {
 
