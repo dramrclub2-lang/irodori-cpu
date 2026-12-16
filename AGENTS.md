@@ -30,8 +30,9 @@ Muse. Earlier versions of the model are not read.
   chaining of a long text through continuations, as speech.cpp does, and streaming are left out.
 - `--precision` chooses what the DiT's and the codec's matrix products multiply, once for a run: `f32`
   the file's weights as they are, summed in float32; `bf16` weights and each product's input rounded to BF16
-  (vdpbf16ps); `int8` both as int8 with a scale for each row (a weight's output channel and tap, an input's frame),
-  each row's products summed as integers (vpdpbusd) and converted once, the default since 0.2.0 (ROADMAP.md 4). At every precision the codec's residual
+  (vdpbf16ps, or widened to float32 for FMA where the CPU lacks it); `int8` both as int8 with a scale for each row (a
+  weight's output channel and tap, an input's frame), each row's products summed as integers (vpdpbusd, or vpmaddubsw
+  and vpmaddwd where the CPU lacks VNNI) and converted once, the default since 0.2.0 (ROADMAP.md 4). At every precision the codec's residual
   conv1 of up to 384 channels runs through 32-point DFTs, its bins computed once from the file's weights in float32
   and multiplied as the precision multiplies (`src/kernels/spectral.h`). After the first value, `,part=p` sets a part
   apart: `dit` and `codec` (their products) and `attention` (the DiT's: `f32`, the default, or `bf16`, q, k, v and the
@@ -69,7 +70,13 @@ Muse. Earlier versions of the model are not read.
   more than AVX-512F/BW/VL: `src/kernels/avx512-vnni.cpp` (vpdpbusd, `-mavx512vnni`) and `avx512-bf16.cpp`
   (vdpbf16ps, `-mavx512bf16`), with `avx512-skx.cpp` doing without them (int8 by vpmaddubsw and vpmaddwd, the
   input's sign moved onto the weight so that the 16-bit pairs never saturate; BF16 widened to float32 for FMA), and
-  `src/kernels/amx.cpp` the rounded products on AMX tiles, on Linux. The ARM sets share what is built for ARMv8.0:
+  `src/kernels/amx.cpp` the rounded products on AMX tiles, on Linux. The AVX2 set's files are built for AVX2, FMA and
+  F16C: `src/kernels/avx2.h` (masks, rounding, the snake), `avx2-products.*` the products, `avx2-int8.h` the int8 tile
+  over the dot product a set gives it, `avx2-codec.cpp`, `avx2-spectral.cpp`, `avx2-pack.cpp` and `avx2.cpp` the rest,
+  and `avx-vnni.cpp` the int8 tile on vpdpbusd of 256 bits, built alone with `-mavxvnni`. On Linux `add_isa` in
+  CMakeLists.txt links the AVX-512 sets' files into one object, and AVX2's and AVX-VNNI's into one each, whose symbols
+  are local but its `*_kernels()`: an ISA's file built outside it can lend its instructions to a function every caller
+  shares (The AVX2 set, below). The ARM sets share what is built for ARMv8.0:
   `src/kernels/neon.h` and `neon.cpp` the element-wise work (the DiT's norms, gates and RoPE, the snake, tanh),
   `neon-products.*` the products cut into blocks for a set's tiles, `neon-pack.cpp` their packing,
   `neon-attention.cpp` the attention on a set's products, `neon-codec.cpp` and `neon-spectral.cpp` the residual units,
@@ -156,14 +163,15 @@ Muse. Earlier versions of the model are not read.
   `stream-check.py` (on `stream-encode`) checks FLAC lossless and the 24 kHz PCM, `opus-check` decodes Opus with ffmpeg
   and measures its SNR, `audio-check` does so for MP3 and AAC (with lame and Apple's decoder where present), and
   `sentences-check` the sentence boundaries. `say-snr.py` says one sentence with each kernel set and gives its SNR
-  against the plain kernels'.
+  against the plain kernels'. `isa-audit.py`, which CI runs on both Linux builds, fails a build in which a function the
+  other code shares uses a kernel set's instructions.
 - `tools/gguf-dump`: a GGUF file's keys and tensors.
 - `skills/`: the agent skills; `.claude/skills` and `.agents/skills` link to it.
 - `bench/`: measurements: `speechcpp-baseline.sh` (speech.cpp's worker on v5-Small-MF), `small-runs.sh` (v5-Small
   against speech.cpp's worker, and v5-Small-MF again), `muse-worker.sh` (this worker on Muse's VM),
   `worker-bench.py` (a worker given one request after another, summing its stages, with each one's first audio and
   its samples' SHA-256), `timed.py` (wall time, peak memory and
-  steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks; `peak-arm.cpp` an ARM host's fmla, sdot, smmla, bfdot, bfmmla, SME and memory peaks), `share.py` (each stage's share of them),
+  steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks, or AVX2's FMA, vpmaddubsw and vpdpbusd; `peak-arm.cpp` an ARM host's fmla, sdot, smmla, bfdot, bfmmla, SME and memory peaks), `share.py` (each stage's share of them),
   `cer.py` (the CER of a worker's speech on speech-bench's sentences, heard by qwen3-asr-1.7b), `precision-runs.sh`
   (every precision's speed, memory and CER, at length), `readme-numbers.py` (the README's table in minutes: v5-Small's
   40 and 16 steps computed from a run of 8, the CER only when asked), `load-probe.py` (the disk's read speed and a worker's load and first
@@ -177,12 +185,15 @@ Build with `cmake -B build && cmake --build build -j`.
 
 - Every kernel is written here: in plain C++ that runs on any CPU and is the reference in tests, in an x86 version
   with AVX-512F/BW/VL, which takes VNNI and BF16 where the CPU has them, as both of Muse's hosts do (VBMI and
-  VP2INTERSECT are not used), and in an ARM version on Advanced SIMD.
-- The x86 version is four sets, tried in this order: `amx` (Linux, with AMX-TILE, INT8 and BF16 beside the full
+  VP2INTERSECT are not used), in one with AVX2, FMA and F16C for x86 CPUs without AVX-512, and in an ARM version on
+  Advanced SIMD.
+- The x86 versions are six sets, tried in this order: `amx` (Linux, with AMX-TILE, INT8 and BF16 beside the full
   AVX-512 set, and every thread granted the tile data) runs the int8 and BF16 products on tiles and the rest as
   `avx512` does; `avx512` takes vpdpbusd and vdpbf16ps; `avx512-vnni` (Cascade Lake, Ice Lake) vpdpbusd, with BF16
-  widened for FMA; `avx512-skx` (Skylake-SP) neither. The first that runs the precision asked for is chosen (at bf16
-  on Ice Lake, `avx512-vnni`); `IRODORI_KERNELS=<name>` forces one and fails if it cannot run.
+  widened for FMA; `avx512-skx` (Skylake-SP) neither; `avx-vnni` (AVX2 and AVX-VNNI without AVX-512: Intel's Alder
+  Lake and later clients) takes vpdpbusd of 256 bits for int8; `avx2` (Zen 2 and 3, Haswell and later) vpmaddubsw,
+  with BF16 widened for FMA, so that bf16 runs no faster than f32 there. The first that runs the precision asked for
+  is chosen (at bf16 on Ice Lake, `avx512-vnni`); `IRODORI_KERNELS=<name>` forces one and fails if it cannot run.
 - The ARM version is four sets, tried in this order: `sme` (SME2 with vectors of 512 bits: Apple M4 and later; built
   only where the compiler knows SME2, as Apple's clang does and GCC 11 does not, so the Linux arm64 archive lacks it)
   runs every matrix product as outer products and the rest as `i8mm` does; `i8mm` (the int8 matrix product and BF16:
@@ -387,6 +398,8 @@ are the SMT threads of one core and 1 and 3 of the other (`lscpu -e`), so a run 
   the CPU already. Since 1102203 bf16 runs there on `avx512-vnni` (Every AVX-512 CPU, and AMX, below).
 - A Sapphire Rapids VM (GCP c3-highcpu-4, Xeon Platinum 8481C, 2 cores with SMT, AMX-TILE, INT8 and BF16): `amx` is
   chosen there (Every AVX-512 CPU, and AMX, below).
+- A Zen 3 VM (GCP c2d-highcpu-4, AMD EPYC 7B13, 2 cores with SMT, AVX2, FMA and F16C but no AVX-512 or AVX-VNNI; CPUs 0
+  and 2 are one core, 1 and 3 the other): `avx2` is chosen there (The AVX2 set, below).
 
 ## Measuring
 
@@ -1027,6 +1040,57 @@ On the development machine (booted 2026-12-16 03:40 UTC, steal 0%), 1102203 agai
 lost 1.7% because the products' inputs are now rounded to BF16 by AVX-512F's integer instructions on every set, where
 vcvtneps2bf16 had rounded them, so that the code every set shares needs no AVX512_BF16.
 
+### The AVX2 set (ROADMAP.md 1)
+
+x86 CPUs without AVX-512, Zen 2 and 3 among them, which the clouds still rent widely, ran the plain kernels until
+413b985; the `avx2` and `avx-vnni` sets (Machines, above) run every precision and part there. `kernels-check` passes on
+both against the plain kernels, int8 equal to the bit (the transposed convolution's taps in plain's order since
+54653ac), tanh at 147.4 dB, the attention at 127.9 to 131.5 dB and the BF16 attention equal to plain's: on a Zen 3 (GCC
+11), on the development machine, whose Zen 5 has AVX-VNNI, and on Sapphire Rapids. The dump checks pass with `avx2` on
+the Zen 3 at f32, bf16 and int8 on both models' dumps, as close as the AVX-512 sets come (the codec 107.6 and 114.2 to
+117.7 dB at f32, 39.5 and 46.4 to 48.5 at bf16, 22.8 and 29.0 to 33.3 at int8; v5-Small-MF's whole synthesis 21.3 to
+54.4 dB at f32), and with `avx-vnni` at int8 on Sapphire Rapids, which printed the values of `avx2` on the Zen 3 to
+every digit, and on the Zen 5. One guided branch of v5-Small at int8 came to 18.5 dB (noise-kv's third at step 1) where
+plain gives 20.8; the set with every float32 operation taken from plain gave 18.4, so that is float32's rounding carried
+through int8's steps. `tests/say-snr.py` at f32 gave 91.6 dB on the Zen 3 (seed 1, 2.00 s of speech), and 81.6 dB for
+every x86 set on the merged main on another sentence.
+
+Its tiles were chosen on one core of the Zen 3 (`taskset -c 0`, `bench/stage-profile.cpp`, 250 frames, 2 rounds
+alternately): int8 keeps 4 rows of 16 columns, a DiT step taking 1,024 ms where 3, 5 and 6 rows took 1,038, 1,028 and
+1,054 and its products running at 142 to 144 G operations a second against vpmaddubsw's 144.7; the float tile keeps 6
+rows, 1,370 ms where 4 rows took 1,407. `bench/peak.cpp` there gave the FMA 108.6, 217.0 and 218.5 GFLOPS on 1, 2 and 4
+threads, vpmaddubsw 144.7, 290.1 and 296.9 G operations a second and memory 25.9, 40.1 and 42.0 GB/s: SMT adds nothing.
+
+On the Zen 3 (booted 2026-12-16 01:58 UTC, GCC 11, steal 0%), e4fc4e9 before its merge (its int8 then summed the
+transposed taps in another order), the 20 sentences in a voice file (142.2 s of speech at int8, 141.9 s at f32 and
+bf16), v5-Small-MF's Q8_0 file at int8 and F16 file otherwise, `avx2` and plain alternately, 3 rounds at int8 and 1 at
+f32 and bf16, 2 threads on two cores:
+
+| Run | `avx2` | plain | Peak memory, `avx2` / plain |
+|---|---|---|---|
+| int8, 4 threads | 2.050, 2.054, 2.054 | 0.158 | 910 / 1,192 MiB |
+| int8, 2 threads | 2.020, 2.024, 2.024 | 0.151 | 891 / 1,172 MiB |
+| f32, 4 threads | 1.565 | 0.159 | 1,720 / 2,014 MiB |
+| f32, 2 threads | 1.496 | 0.154 | 1,699 / 1,995 MiB |
+| bf16, 4 threads | 1.494 | 0.151 | 1,602 / 1,954 MiB |
+| bf16, 2 threads | 1.489 | 0.148 | 1,577 / 1,930 MiB |
+
+The sampling ran at 89 to 91% of vpmaddubsw's peak at int8 and 89 to 92% of the FMA's at f32 and bf16, the codec at 77%
+and 74 to 79% (`bench/share.py`); int8 runs 1.31 times as fast as f32, as the two peaks are 1.33 apart. The audio was
+the same byte for byte on 2 and 4 threads and in every round. `avx-vnni` was not timed: no CPU at hand has AVX-VNNI
+without AVX-512.
+
+The AVX2 branch also found main stopping with SIGILL on the Zen 3 with the plain kernels, in the duration predictor's
+`std::vector<float>::assign`: an inline function or a template's instance built in several files is kept by the linker
+from the first it meets, and kept from an AVX-512 file it ran AVX-512 for every caller (36 global functions with ymm or
+zmm in 1a94f60's build on the development machine). 0.1.8's release archive stops so on the Zen 3, with and without
+`IRODORI_KERNELS=plain` (exit 132), where 0.1.7's ran; Muse's two hosts have AVX-512. Since b7b2e11 each x86 set's files
+go through `add_isa` (Layout, above), and `tests/isa-audit.py` gave none on the Zen 3, the Zen 5 and Sapphire Rapids. On
+the development machine (booted 2026-12-16 06:34 UTC, steal 0%) the merged main gave 1a94f60's audio byte for byte in 9
+`say` runs (f32, bf16 and int8, `avx512-vnni` and `avx512-skx` forced, `--low-memory`, v5-Small with captions) and its
+speed (RTFx 10.72 to 10.76 against 10.73 to 10.74, `taskset -c 0,1`, 2 threads, 3 rounds alternately); worker-check
+passed there, on the Zen 3 and on Sapphire Rapids with `amx`, and serve-check on the development machine.
+
 ### The ARM sets (ROADMAP.md 1)
 
 The ARM version's four sets (Machines, above) were written on an Apple M5 (4 performance and 6 efficiency cores, SME2)
@@ -1181,6 +1245,9 @@ reading it.
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
 - On the M5 more threads than its 4 performance cores ran faster under other agents' load (The ARM sets, above), the
   rounds 30% apart; whether the default should take the efficiency cores too waits for a quiet machine.
+- `avx-vnni` has not run on a CPU it is chosen on (Intel's Alder Lake and later clients), only forced on the Zen 5 and
+  Sapphire Rapids, so its speed is not known.
+- 0.1.8's release archive stops with SIGILL on x86 CPUs without AVX-512 (The AVX2 set, above).
 - No ARM set has run on a core but the M5's and GitHub's runners': the Cortex-A53, A72 and A76, other Neoverse cores,
   Apple's M1 to M4 and SME on Linux are not measured.
 - bf16's rounding of the products' inputs costs the codec 3% on Zen 5 since the sets share it (Every AVX-512 CPU,
