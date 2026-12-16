@@ -1166,6 +1166,16 @@ machine (booted 2026-12-16 05:10 UTC, steal 0%) under `CPUQuota=150%` with 2 thr
 1.65 as a continuation, its history 2.29 s, and on 4 threads 11.1 and 1.94, its history 2.03 s. The history, the codec's
 encoder in f32, takes four fifths of a continuation there and gains little from more threads.
 
+A continuation's peak memory against the length of the speech before, on the M5 (0f909dd, `sme`, 4 threads,
+v5-Small-MF's Q8_0 file at int8, a `say` of はい、そうです。 in the voice `none` after a tone with noise at 48 kHz,
+2026-12-16): 1,677 MiB without a continuation, and 2,224, 2,790, 2,817 and 2,883 MiB after 1, 10, 30 and 60 s, its
+history taking 0.51, 0.86, 3.60 and 6.53 s. The encoder runs in windows of 100 frames (4 s), so past 10 s the peak
+grows little; what holds the 900 MiB past the weights was not found. serve given the same request peaked at 2,236 MiB
+with 1 s of 24 kHz mono before it and at 3,037 MiB with 60 s of 48 kHz stereo, a body of 14.65 MiB. Its 64
+connections could hold 1 GiB of such bodies and the samples decoded from them, so serve counts each body from its
+headers until it is answered against 64 MiB for all of them, and refuses one past that with 503 `server_busy` before
+reading it.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
@@ -1183,9 +1193,9 @@ encoder in f32, takes four fifths of a continuation there and gains little from 
   2.3 s for 10.9 s on the development machine, where 1.5 and 4 CPUs differed by 11%, and 0.57 s on the M5's
   `sme` (Continuations, above); why it gains so little from threads, and Muse's time, are not known. Running it at the
   codec's precision would be a part of `--precision`. speech.cpp's own continuation length collapses near the clip
-  (above); speech.cpp has not been told.
-- serve takes bodies of up to 16 MiB for a continuation's speech, so its 64 connections could hold 1 GiB of bodies at
-  once; nothing caps their sum.
+  (above); its fix in speech.cpp was started on 2026-12-16.
+- A continuation raised the peak memory by about 1.1 GiB after 10 s of speech or more, of which about 200 MiB is its
+  weights (Continuations, above); the rest is not attributed, and Linux and Muse were not measured.
 - On Muse the codec took 61 to 64% of a long text's time with 0.1.2 and 57% with 0.1.8, the sampling 38% (above), and
   Muse runs at 0.42 to 0.45 of the development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and
   reads memory at about 0.4 of that machine's core (the probe above), so a gain there carries over. 0.1.7 ran 1.20

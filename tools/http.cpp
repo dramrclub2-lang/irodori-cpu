@@ -28,8 +28,32 @@ namespace {
 // the most of the preceding speech the model keeps.
 constexpr size_t kHeaders = 16384, kBody = 16 << 20;
 constexpr int kSeconds = 30, kConnections = 64;
+// The bodies held at once, each from its headers until it is answered: 64 connections could otherwise hold 1 GiB.
+constexpr size_t kBodies = 64 << 20;
 
 struct Closed {};
+
+std::atomic<size_t> g_bodies{0};
+
+// A body's bytes, counted against kBodies while its request is read and answered.
+class Held {
+public:
+    Held() = default;
+    Held(const Held &) = delete;
+    Held & operator=(const Held &) = delete;
+    ~Held() { g_bodies -= n_; }
+
+    void take(size_t n) {
+        size_t held = g_bodies.load();
+        do {
+            if (n > kBodies - held) throw Error{503, "The server holds too many request bodies; retry later", "", "server_busy"};
+        } while (!g_bodies.compare_exchange_weak(held, held + n));
+        n_ = n;
+    }
+
+private:
+    size_t n_ = 0;
+};
 
 void output(int fd, const std::string & bytes) {
     for (size_t i = 0; i < bytes.size();) {
@@ -141,7 +165,7 @@ size_t admit(const Config & config, const Request & r, Fields & fields, Reply & 
     return n;
 }
 
-Request read_request(int fd, std::string & buffer, const Config & config, Reply & reply) {
+Request read_request(int fd, std::string & buffer, const Config & config, Reply & reply, Held & held) {
     using namespace std::chrono;
     const auto deadline = steady_clock::now() + seconds(kSeconds);
     const auto more = [&] {
@@ -172,6 +196,7 @@ Request read_request(int fd, std::string & buffer, const Config & config, Reply 
     Fields fields;
     Request request = parse(buffer.substr(0, end + 2), fields);
     const size_t n = admit(config, request, fields, reply);
+    held.take(n);
     if (fields.count("expect")) {
         if (lower(fields["expect"]) != "100-continue") throw Error{417, "Unsupported expectation", "", "unsupported"};
         output(fd, "HTTP/1.1 100 Continue\r\n\r\n");
@@ -189,10 +214,11 @@ void connection(int fd, const Config & config, const Handler & handle) {
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     std::string buffer;
     for (;;) {
+        Held held;
         Reply reply(fd);
         bool read = false;
         try {
-            const auto r = read_request(fd, buffer, config, reply);
+            const auto r = read_request(fd, buffer, config, reply, held);
             read = true;
             if (r.method == "OPTIONS") reply.send(204, "");
             else handle(r, reply);

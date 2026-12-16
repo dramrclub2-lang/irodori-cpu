@@ -130,6 +130,35 @@ def protocol(port):
                 if expected == 200:
                     assert obj == {"status": "ok"}
             assert not stream.read(1)
+    # Four bodies of 16 MiB whose bytes have not come fill the bodies held at once: a fifth is refused until one closes.
+    held = []
+    try:
+        for _ in range(4):
+            sock = socket.create_connection(("127.0.0.1", port), 10)
+            held.append(sock)
+            sock.sendall(f"POST {SPEECH} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {KEY}\r\n"
+                         f"Content-Length: {16 << 20}\r\nExpect: 100-continue\r\n\r\n".encode())
+            assert sock.recv(64).startswith(b"HTTP/1.1 100 ")
+        with contextlib.closing(connect(port)) as conn:
+            response = request(conn, body=BASE)
+            body = response.read()
+            assert response.status == 503, (response.status, "a body past the bodies held at once was taken")
+            assert json.loads(body)["error"]["code"] == "server_busy" and response.will_close
+        with contextlib.closing(connect(port)) as conn:
+            success(request(conn, "/health"))
+    finally:
+        for sock in held:
+            sock.close()
+    deadline = time.monotonic() + 10
+    while True:
+        with contextlib.closing(connect(port)) as conn:
+            response = request(conn, body={})
+            if response.status != 503:
+                error(response, param="input")
+                break
+            response.read()
+        assert time.monotonic() < deadline, "the bodies of closed connections stayed held"
+        time.sleep(0.05)
     print("HTTP framing, limits, chunked request refusal and pipelining passed")
 
 
