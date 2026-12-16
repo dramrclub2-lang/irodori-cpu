@@ -205,7 +205,10 @@ def audio(port, reference):
         assert pcm(data) == raw and len(raw) == count * 2
         one = success(get(input="はい。", voice="me", response_format="pcm", sample_rate=48000), "audio/pcm")
         two = success(get(input="はい。はい。", voice={"id": "test.voice.gguf"}, response_format="pcm", sample_rate=48000), "audio/pcm")
-        assert one + one == two
+        # Sentences are joined with 0.3 s of silence, paragraphs with 0.7 s (src/speaking.h).
+        assert one + bytes(2 * 14400) + one == two
+        lines = success(get(input="はい。\nはい。", voice="me", response_format="pcm", sample_rate=48000), "audio/pcm")
+        assert one + bytes(2 * 33600) + one == lines
         guided = success(get(model=RF, voice_caption="低い声", instructions="明るく", response_format="wav"), "audio/wav")
         assert len(pcm(guided)) == len(raw) and pcm(guided) != raw
         # The second sentence is empty after normalization, when the first has already gone out.

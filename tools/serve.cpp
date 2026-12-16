@@ -27,6 +27,7 @@
 #include "models.h"
 #include "serve.h"
 #include "server.h"
+#include "speaking.h"
 #include "json.h"
 #include "options.h"
 #include "synthesizer.h"
@@ -214,7 +215,8 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
                     sent += m;
                 }
             };
-            const Synthesizer::Result result = synth.synthesize(r, found->second, send);
+            const Spoken spoken = speak_text(synth, r, r.text, found->second, found->first == "none", Split::Refused, send);
+            const Synthesizer::Result & result = spoken.totals;
             char times[160];
             std::snprintf(times, sizeof times, ",\"frames\":%d,\"text_seconds\":%.3f,\"sampling_seconds\":%.3f,\"codec_seconds\":%.3f", result.frames,
                           result.text_seconds, result.sampling_seconds, result.codec_seconds);
@@ -231,12 +233,16 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
 
 int say_command(const CommandLine & o, Synthesizer & synth, const Options & options) {
     if (o.text.empty() || o.out.empty()) throw std::runtime_error("say needs --text and -o");
-    const Voice voice = o.voice.empty() || o.voice == "none" ? Voice{} : synth.load_voice(o.voice);
+    const bool none = o.voice.empty() || o.voice == "none";
+    const Voice voice = none ? Voice{} : synth.load_voice(o.voice);
     synth.release_speaker_encoder();
     const Request r = options.request(o.text, flag_values(o, options), 0);
-    const Synthesizer::Result result = synth.synthesize(r, voice);
-    write_wav(o.out, result.samples, synth.sample_rate());
-    const double seconds = (double) result.samples.size() / synth.sample_rate();
+    std::vector<float> samples;
+    const Spoken spoken = speak_text(synth, r, o.text, voice, none, Split::Refused,
+                                     [&](const float * s, int64_t n) { samples.insert(samples.end(), s, s + n); });
+    const Synthesizer::Result & result = spoken.totals;
+    write_wav(o.out, samples, synth.sample_rate());
+    const double seconds = (double) samples.size() / synth.sample_rate();
     const double total = result.text_seconds + result.sampling_seconds + result.codec_seconds;
     std::fprintf(stderr, "%.2f s of speech, %d frames, %lld tokens: text %.3f s, sampling %.3f s, codec %.3f s, RTFx %.2f\n", seconds, result.frames,
                  (long long) result.tokens, result.text_seconds, result.sampling_seconds, result.codec_seconds, seconds / total);

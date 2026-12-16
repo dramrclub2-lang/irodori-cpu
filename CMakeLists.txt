@@ -27,6 +27,7 @@ add_library(irodori STATIC
     src/unicode.cpp
     src/text-normalizer.cpp
     src/sentences.cpp
+    src/speaking.cpp
     src/tokenizer.cpp
     src/text-encoder.cpp
     src/sampler.cpp

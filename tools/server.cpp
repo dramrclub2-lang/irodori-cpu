@@ -17,7 +17,7 @@
 
 #include "error.h"
 #include "models.h"
-#include "sentences.h"
+#include "speaking.h"
 #include "speech-output.h"
 #include "unicode.h"
 
@@ -214,10 +214,6 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
     std::random_device device;
     const uint64_t seed = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
     auto request = model.options.request(input, values, seed);
-    const auto sentences = split_sentences(input);
-    if (sentences.size() > 1 && found->first == "none") {
-        throw RequestError("invalid_argument", "Give a registered voice to speak several sentences in the same voice", "voice");
-    }
     SpeechOutput output(reply, format, rate, stream == "sse", request.seed);
     if (!turn.wait()) return;
     std::atomic<bool> stop{false};
@@ -236,19 +232,16 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
             stop = true;
         }
     };
-    for (const auto & sentence : sentences) {
-        request.text = sentence;
-        try {
-            model.synth.synthesize(request, found->second, send);
-        } catch (const RequestError & e) {
-            if (e.option == "text") throw RequestError(e.code, e.what(), "input");
-            throw;
-        }
-        if (failure) std::rethrow_exception(failure);
-        if (stop) {
-            reply.close = true;
-            return;
-        }
+    try {
+        speak_text(model.synth, request, input, found->second, found->first == "none", Split::Sentences, send);
+    } catch (const RequestError & e) {
+        if (e.option == "text") throw RequestError(e.code, e.what(), "input");
+        throw;
+    }
+    if (failure) std::rethrow_exception(failure);
+    if (stop) {
+        reply.close = true;
+        return;
     }
     output.finish();
 }

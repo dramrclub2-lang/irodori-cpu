@@ -32,7 +32,7 @@ irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Ar
 - **A stand-in for speech.cpp's worker.** It speaks the JSON Lines of `speech worker`, and shares its model files and voice files.
 - **Checked against the official code.** Every stage, from the text's normalization to the audio, is compared with the official implementation.
 
-One request makes up to 60 s of speech. The skill's `read-aloud.py` reads a long text a sentence at a time into one file. It does not continue preceding speech, and it does not stream.
+One request makes up to 60 s of speech. A longer text is read a sentence at a time, joined with 0.3 s of silence. It does not continue preceding speech.
 
 > To an agent: given this repository and asked to read text aloud or make a voice, read [skills/irodori-cpu/SKILL.md](skills/irodori-cpu/SKILL.md) and follow it.
 
