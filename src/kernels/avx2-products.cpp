@@ -8,6 +8,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #include "avx2-int8.h"
 #include "avx2-products.h"
@@ -276,6 +277,8 @@ void convolve_transposed(const float * x, int64_t t, const Packed & w, const flo
         Product p{y + j * w.out, stride * w.out, t, &w, bias, in.scales, {}, 2};
         p.terms[0] = {in.x, 0, 0, t, j + half};
         p.terms[1] = j < half ? Term{in.x, -1, 1, t, j + half + stride} : Term{in.x, 1, 0, t - 1, j - half};
+        // The two scaled integer sums must reach the FMA in tap order, as in the plain convolution.
+        if (w.format == Format::Int8 && j >= half) std::swap(p.terms[0], p.terms[1]);
         ps.push_back(p);
     }
     run(ps);
