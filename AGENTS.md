@@ -1296,6 +1296,37 @@ with d1776bd, a `say` of 5.16 s after the 10.88 s before it (v5-Small-MF's Q8_0 
 The `say` took 2.77 s where it took 3.36 under the quota and 2.09 where 2.79 on 4 threads (booted 2026-12-16 06:59 UTC).
 Without the continuation it peaked at 812 and 820 MiB there, so a continuation on Linux now adds about its weights.
 
+### The audio encoders (ROADMAP.md 8)
+
+`bench/codec-quality.py` scores an encoder against the speech it was given: each output decoded by ffmpeg, its delay
+found by normalized correlation and removed, then ViSQOL v3's MOS-LQO in audio mode (48 kHz, 4.73 for the original
+itself), PESQ wide-band (P.862.2 at 16 kHz, which hears only up to 8 kHz) and the SNR, beside ffmpeg's libopus,
+libmp3lame (CBR, `-compression_level 2`), AudioToolbox's AAC (CBR) and ffmpeg's aac at the same bitrates. ViSQOL's
+Bazel workspace does not build with macOS 26's toolchain (Bazel 5.3's and 6.5's wrapped_clang lack LC_UUID, and
+TensorFlow Lite's kernels fail under Bazel 7.4); it was built on Ubuntu 24.04 with Bazel 5.3.2 and numpy, and runs on a
+small VM that a script on the Mac sends the WAV files to. The corpus is 12 sentences of irodori-cpu's own speech at 48
+kHz (96.1 s: a woman's voice file, the voice `none`, and a low male voice from a caption).
+
+On main before the encoders were reworked (5374c2d, 2026-12-16), the means over the corpus, ViSQOL / PESQ-WB:
+
+| Bitrate | Ours | Reference |
+|---|---|---|
+| Opus 24 kbps | 4.289 / 3.517 (27.3 kbps spent) | libopus 4.427 / 4.284 |
+| Opus 32 kbps | 4.341 / 3.940 (35.3 kbps spent) | libopus 4.443 / 4.431 |
+| Opus 64 kbps | 4.583 / 4.492 (67.4 kbps spent) | libopus 4.633 / 4.453 (70.9 kbps), CBR 4.592 / 4.357 |
+| MP3 64 kbps | 4.162 / 4.263 | lame 4.234 / 4.424 |
+| MP3 128 kbps | 4.624 / 4.593 | lame 4.599 / 4.567 |
+
+The MP3 encoder was then reworked (Astra's branch, d2ba1d7 to c86281f): its noise shaped from each granule's MDCT
+envelope instead of a psychoacoustic model's iterations and four FFTs, a lowpass at 16.8, 20.5 and 20.5 kHz for 64, 96
+and 128 kbps as lame's, attacks found by the high band's energy of 64 samples and the reservoir lent to them, more
+scalefactors shared by scfsi, every Huffman table counted in one pass over the coefficient pairs, the gain searched over
+precomputed powers, and the filterbank vectorized. Its means became 4.277 / 4.449 at 64 kbps (lame 4.234 / 4.424), 4.524
+/ 4.534 at 96 (4.507 / 4.530) and 4.655 / 4.607 at 128 (4.599 / 4.567), the same in Astra's run and in mine; at 128 kbps
+ViSQOL put it above lame on all 12 sentences, at 64 and 96 kbps on 8. One thread of the M5 encoded 860 to 970 times
+real time where it encoded 30 to 80 (`build/audio-check`, 27.9 s of speech). serve-check passed, and the encoder gave
+the same bytes for any size of the pieces it was given. The user listens before a release.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
