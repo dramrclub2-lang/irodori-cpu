@@ -75,7 +75,7 @@ float interleave_aac_spectrum(const float * spec,
                     xr_sign[dst] = v < 0.0f ? 1 : 0;
                     xr_abs[dst] = std::fabs(v);
                     max_xr = std::max(max_xr, xr_abs[dst]);
-                    xr34[dst] = xr_abs[dst] > 0.0f ? std::pow(xr_abs[dst], 0.75f) : 0.0f;
+                    xr34[dst] = std::sqrt(xr_abs[dst] * std::sqrt(xr_abs[dst]));
                     dst++;
                 }
             }

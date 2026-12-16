@@ -42,7 +42,7 @@ float interleave_aac_spectrum(const float * spec,
                               float * xr34,
                               int * xr_sign);
 
-// Apply windowing + MDCT, optional TNS, and rate-distortion quantization for one 1024-sample AAC frame.
+// Apply windowing + MDCT, optional TNS, and quantization for one 1024-sample AAC frame.
 void encode_aac_frame(const float * pcm_2048,
                       const PsychoResult & psy,
                       int window_sequence,
@@ -51,7 +51,6 @@ void encode_aac_frame(const float * pcm_2048,
                       const RateConfig & cfg,
                       int bitrate_kbps,
                       int target_bits,
-                      int max_bits,
                       const Mdct & mdct_long,
                       const Mdct & mdct_short,
                       FrameData & frame);

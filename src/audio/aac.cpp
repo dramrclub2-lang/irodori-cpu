@@ -25,7 +25,6 @@ struct AacEncoder::Impl {
     double mean_frame_bits_ = 0.0;
     double max_reservoir_ = 0.0;
     double reservoir_ = 0.0;
-    float avg_pe_ = 1200.0f;
 
     Mdct mdct_long_{2048};
     Mdct mdct_short_{256};
@@ -45,8 +44,7 @@ struct AacEncoder::Impl {
 
     Impl(int sample_rate, int bitrate_kbps)
         : cfg_(rate_config(sample_rate)),
-          bitrate_kbps_(bitrate_kbps),
-          psycho_(cfg_ ? *cfg_ : *rate_config(48000)) {
+          bitrate_kbps_(bitrate_kbps) {
         if (!cfg_) {
             throw std::invalid_argument("AAC encoder supports 16000, 22050, 24000, 32000, 44100, or 48000 Hz (got " +
                                         std::to_string(sample_rate) + ")");
@@ -67,26 +65,6 @@ struct AacEncoder::Impl {
             return (cur_attack || next_attack) ? kEightShort : kLongStop;
         }
         return next_attack ? kLongStart : kOnlyLong;
-    }
-
-    int frame_target_bits(const PsychoResult & psy, int seq) {
-        avg_pe_ = 0.9f * avg_pe_ + 0.1f * psy.pe;
-        double target = mean_frame_bits_;
-        const double pe_delta = static_cast<double>(psy.pe - avg_pe_) * 0.45;
-        target += std::clamp(pe_delta, -0.35 * mean_frame_bits_, 0.60 * mean_frame_bits_);
-        if (seq == kEightShort) target *= 1.35;
-
-        const double desired = max_reservoir_ * 0.5;
-        if (reservoir_ > desired) {
-            target += 0.25 * (reservoir_ - desired);
-        } else if (reservoir_ < desired * 0.5) {
-            target -= 0.20 * (desired * 0.5 - reservoir_);
-        }
-
-        const double avail = std::min(6144.0, reservoir_ + mean_frame_bits_);
-        // Subtract 56 bits for the 7-byte ADTS header.
-        const int max_payload = std::max(128, static_cast<int>(std::floor(avail)) - 56);
-        return std::clamp(static_cast<int>(std::lround(target)) - 56, 128, max_payload);
     }
 
     void emit_adts_frame(const FrameData & frame, std::string & out) {
@@ -163,12 +141,15 @@ struct AacEncoder::Impl {
 
         const int seq = next_window_sequence(queued_psy_.attack, next_psy.attack);
         const int cur_shape = (seq == kOnlyLong) ? kShapeKbd : kShapeSine;
-        const int max_payload = std::max(128, static_cast<int>(std::floor(std::min(6144.0, reservoir_ + mean_frame_bits_))) - 56);
-        const int target_payload = frame_target_bits(queued_psy_, seq);
+        // Lend bits to transients and return the reservoir toward half full.
+        const double target = mean_frame_bits_ + 0.28 * (reservoir_ - max_reservoir_ * 0.5);
+        const int available = static_cast<int>(std::min(6144.0, reservoir_ + mean_frame_bits_));
+        const int bits = static_cast<int>(target) + (seq == kEightShort ? 500 : 0);
+        const int target_payload = std::clamp(bits - 56, 128, available - 56);
 
         FrameData frame;
         encode_aac_frame(pcm_hist_, queued_psy_, seq, prev_shape_, cur_shape, *cfg_, bitrate_kbps_,
-                         target_payload, max_payload, mdct_long_, mdct_short_, frame);
+                         target_payload, mdct_long_, mdct_short_, frame);
         emit_adts_frame(frame, out);
 
         prev_seq_ = seq;

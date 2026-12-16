@@ -1,6 +1,7 @@
 #include "audio/aac-quant.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -8,232 +9,173 @@ namespace irodori::audio::aac {
 
 namespace {
 
-constexpr float kQuantOffset = 0.4054f;
-
 float quant_mult(int sf) {
-    static const auto tbl = [] {
-        struct T { float v[256]; };
-        T t{};
-        for (int i = 0; i < 256; i++) t.v[i] = std::pow(2.0f, -0.1875f * static_cast<float>(i - 100));
+    static const auto table = [] {
+        std::array<float, 256> t{};
+        for (int i = 0; i < 256; ++i) t[i] = std::exp2((100 - i) * 0.1875f);
         return t;
     }();
-    return tbl.v[std::clamp(sf, 0, 255)];
+    return table[sf];
 }
 
-float dequant_mult(int sf) {
-    static const auto tbl = [] {
-        struct T { float v[256]; };
-        T t{};
-        for (int i = 0; i < 256; i++) t.v[i] = std::pow(2.0f, 0.25f * static_cast<float>(i - 100));
-        return t;
-    }();
-    return tbl.v[std::clamp(sf, 0, 255)];
-}
-
-int cutoff_sfb_for_bitrate(const RateConfig & cfg, bool is_short, int bitrate_kbps) {
-    float cutoff_hz = 24000.0f;
-    if (bitrate_kbps <= 32) cutoff_hz = 10500.0f;
-    else if (bitrate_kbps <= 48) cutoff_hz = 13500.0f;
-    else if (bitrate_kbps <= 64) cutoff_hz = 16500.0f;
-    else if (bitrate_kbps <= 80) cutoff_hz = 18500.0f;
-    else if (bitrate_kbps <= 96) cutoff_hz = 20000.0f;
-    else if (bitrate_kbps <= 128) cutoff_hz = 21500.0f;
-
-    const int num_swb = is_short ? cfg.num_swb_short : cfg.num_swb_long;
-    const int * swb = is_short ? cfg.swb_short : cfg.swb_long;
-    const int total_lines = is_short ? kShortSamples : kFrameSamples;
-    const float nyquist = 0.5f * static_cast<float>(cfg.sample_rate);
-    const int cut_line = static_cast<int>(std::ceil(cutoff_hz / nyquist * static_cast<float>(total_lines)));
-
-    int sfb = 0;
-    while (sfb < num_swb && swb[sfb] < cut_line) sfb++;
-    return std::clamp(sfb, 4, num_swb);
-}
-
-// Enforce |sf[i] - sf[i-1]| <= 60 across active bands by only raising sf (never violating min_sf).
-void enforce_dpcm_limit(int num_groups, int max_sfb, int sf[kNumShortWindows][kMaxSfbLong]) {
-    const int total = num_groups * max_sfb;
-    if (total <= 1) return;
-    int flat[kNumShortWindows * kMaxSfbLong];
-    for (int g = 0; g < num_groups; g++) {
-        for (int s = 0; s < max_sfb; s++) flat[g * max_sfb + s] = sf[g][s];
-    }
-    for (int i = 1; i < total; i++) {
-        if (flat[i] < flat[i - 1] - 60) flat[i] = flat[i - 1] - 60;
-    }
-    for (int i = total - 2; i >= 0; i--) {
-        if (flat[i] < flat[i + 1] - 60) flat[i] = flat[i + 1] - 60;
-    }
-    for (int g = 0; g < num_groups; g++) {
-        for (int s = 0; s < max_sfb; s++) sf[g][s] = std::min(255, flat[g * max_sfb + s]);
-    }
-}
-
-struct EvalResult {
-    int max_sfb = 0;
-    int global_gain = 0;
-    int sf[kNumShortWindows][kMaxSfbLong]{};
-    int q_grouped[kFrameSamples]{};
-    SectionPlan sections;
-    int total_bits = 0;
+struct Band {
+    int off, width;
+    float rms, shape;
+    int min_sf;
+    int noise_from = 256;
+    int noise_sf = 0;
 };
 
-EvalResult evaluate_gain(const float * xr_abs,
-                         const float * xr34,
-                         const int * xr_sign,
-                         bool is_short,
-                         int num_groups,
-                         const int * group_len,
-                         int cutoff_sfb,
-                         const int * swb_offset,
-                         const int min_sf[kNumShortWindows][kMaxSfbLong],
-                         const int delta_sf[kNumShortWindows][kMaxSfbLong],
-                         int base_gain,
-                         int fixed_overhead_bits) {
-    EvalResult res;
-    for (int g = 0; g < num_groups; g++) {
-        for (int s = 0; s < cutoff_sfb; s++) {
-            res.sf[g][s] = std::clamp(base_gain + delta_sf[g][s], min_sf[g][s], 255);
-        }
-    }
-    enforce_dpcm_limit(num_groups, cutoff_sfb, res.sf);
+struct Spectrum {
+    Band bands[kNumShortWindows * kMaxSfbShort];
+    float power[kFrameSamples];
+    int sign[kFrameSamples];
+};
 
-    int active_max_sfb = 0;
+int cutoff(const RateConfig & cfg, bool short_block, int kbps) {
+    const int count = short_block ? cfg.num_swb_short : cfg.num_swb_long;
+    if (kbps > 48) return count;
+    const int * swb = short_block ? cfg.swb_short : cfg.swb_long;
+    const int hz = kbps <= 32 ? 10500 : 13500;
+    const int n = short_block ? kShortSamples : kFrameSamples;
+    int s = 0;
+    while (s < count && swb[s] * cfg.sample_rate < 2 * n * hz) ++s;
+    return s;
+}
+
+float tilt(float hz) {
+    if (hz < 500) return -10;
+    if (hz < 1200) return -6;
+    if (hz < 4000) return -3;
+    if (hz < 8000) return 0;
+    return hz < 14000 ? 1 : 2;
+}
+
+void shape_spectrum(Spectrum & x, const float * amplitude, const FrameData & frame,
+                    const int * swb, int limit, int sample_rate, bool allow_noise) {
+    const bool short_block = frame.window_sequence == kEightShort;
+    const float bin_hz = sample_rate / (short_block ? 256.0f : 2048.0f);
+    float peak = 0;
+    int min_gain = 0;
     int off = 0;
-    for (int g = 0; g < num_groups; g++) {
-        const int gl = group_len[g];
-        for (int s = 0; s < cutoff_sfb; s++) {
-            const int width = (swb_offset[s + 1] - swb_offset[s]) * gl;
-            const float mult = quant_mult(res.sf[g][s]);
-            bool any = false;
-            for (int i = 0; i < width; i++) {
-                const int idx = off + i;
-                if (xr_abs[idx] == 0.0f) {
-                    res.q_grouped[idx] = 0;
-                    continue;
-                }
-                const int q = std::min(kMaxQuant, static_cast<int>(xr34[idx] * mult + kQuantOffset));
-                res.q_grouped[idx] = xr_sign[idx] ? -q : q;
-                if (q != 0) any = true;
+    for (int g = 0; g < frame.num_groups; ++g) {
+        for (int s = 0; s < limit; ++s) {
+            Band & b = x.bands[g * limit + s];
+            b.off = off;
+            b.width = frame.group_len[g] * (swb[s + 1] - swb[s]);
+            float energy = 0, largest = 0;
+            for (int i = off; i < off + b.width; ++i) {
+                energy += amplitude[i] * amplitude[i];
+                largest = std::max(largest, x.power[i]);
             }
-            if (any && s + 1 > active_max_sfb) active_max_sfb = s + 1;
-            off += width;
+            off += b.width;
+            b.rms = std::sqrt(energy / b.width);
+            peak = std::max(peak, b.rms);
+            const float need = std::log2(std::max(1e-12f, largest) / kMaxQuant) / 0.1875f;
+            b.min_sf = std::max(0, 100 + static_cast<int>(std::ceil(need)));
+            min_gain = std::max(min_gain, b.min_sf);
+
+            // Only substitute noise where the band is diffuse and its mean power
+            // is below a fifth of the energy of the first nonzero quantizer level.
+            const float hz = (swb[s] + swb[s + 1]) * 0.5f * bin_hz;
+            if (!short_block && allow_noise && hz >= 9000 && energy >= 1 &&
+                largest * largest < 6 * b.rms * std::sqrt(b.rms)) {
+                b.noise_from = 101 + static_cast<int>(std::floor(2 * std::log2(5 * energy / b.width)));
+                b.noise_sf = static_cast<int>(std::round(2 * std::log2(energy)));
+            }
+            b.shape = tilt(hz);
         }
     }
 
-    // Compact q_grouped when active_max_sfb < cutoff_sfb so bitstream layout matches max_sfb.
-    res.max_sfb = active_max_sfb;
-    if (active_max_sfb == 0) {
-        res.global_gain = 0;
-        res.sections = SectionPlan{};
-        res.sections.num_groups = num_groups;
-        res.total_bits = fixed_overhead_bits;
-        return res;
-    }
-
-    if (active_max_sfb < cutoff_sfb && num_groups > 1) {
-        int dst = 0, src = 0;
-        for (int g = 0; g < num_groups; g++) {
-            const int gl = group_len[g];
-            const int keep = swb_offset[active_max_sfb] * gl;
-            const int full = swb_offset[cutoff_sfb] * gl;
-            if (dst != src) std::memmove(res.q_grouped + dst, res.q_grouped + src, static_cast<size_t>(keep) * sizeof(int));
-            dst += keep;
-            src += full;
+    // Follow half the log spectral envelope, less on attacks. Stop boosting
+    // the sidelobes of a strong tone and smooth neighboring scalefactors.
+    const float base = 100 + 4 * std::log2(peak);
+    for (int g = 0; g < frame.num_groups; ++g) {
+        Band * bands = x.bands + g * limit;
+        for (int s = 0; s < limit; ++s) {
+            Band & b = bands[s];
+            b.shape += 2 * std::log2(std::max(b.rms / peak, 0.0002f));
+            if (short_block) b.shape *= 0.5f;
+            // All scalefactors span at most 56 steps before the energy
+            // correction, so even a run of skipped bands leaves a legal delta.
+            b.min_sf = std::max(b.min_sf, min_gain - 56);
+        }
+        float prev = bands[0].shape;
+        for (int s = 0; s < limit; ++s) {
+            const float cur = bands[s].shape;
+            const float next = bands[std::min(s + 1, limit - 1)].shape;
+            bands[s].shape = base + 0.25f * (prev + 2 * cur + next);
+            prev = cur;
         }
     }
+}
 
-    res.sections = plan_sections(res.q_grouped, is_short, num_groups, group_len, active_max_sfb, swb_offset);
+struct Quantization {
+    int sf[kNumShortWindows][kMaxSfbLong]{};
+    int q[kFrameSamples]{};
+    SectionPlan plan;
+    int global_gain = 0;
+    int bits = 0;
+};
 
-    // Smooth scalefactors of any all-zero bands that DP merged into a non-zero section, and find global_gain.
-    int first_sf = -1;
-    int prev_sf = 100;
-    int q_off = 0;
-    for (int g = 0; g < num_groups; g++) {
-        const int gl = group_len[g];
-        for (int s = 0; s < active_max_sfb; s++) {
-            const int width = (swb_offset[s + 1] - swb_offset[s]) * gl;
-            bool all_zero = true;
-            for (int i = 0; i < width; i++) {
-                if (res.q_grouped[q_off + i] != 0) {
-                    all_zero = false;
-                    break;
-                }
+int quantize_band(const Spectrum & x, const Band & b, int sf, int * q) {
+    const float mult = quant_mult(sf);
+    float energy = 0;
+    for (int i = b.off; i < b.off + b.width; ++i) {
+        const float v = x.power[i] * mult;
+        // Approximate the midpoints after reconstruction. The first one
+        // is 0.5 raised to the power 3/4, the others approach half integers.
+        const int m = std::min(kMaxQuant, static_cast<int>(v + (v >= 1 ? 0.48f : 0.4054f)));
+        q[i] = x.sign[i] ? -m : m;
+        const float recon = pow43(m);
+        energy += recon * recon;
+    }
+    if (energy == 0) return -1;
+    const float match = 100 + 4 * std::log2(b.rms * std::sqrt(b.width / energy));
+    return std::clamp(static_cast<int>(std::round(match)), std::max(0, sf - 2), std::min(255, sf + 2));
+}
+
+void quantize(const Spectrum & x, const int * swb, int limit, const FrameData & frame, float gain, Quantization & out) {
+    const bool short_block = frame.window_sequence == kEightShort;
+    bool noise[kMaxSfbLong]{};
+    int prev_noise = -1;
+    int last = 0;
+    int prev = -1;
+    for (int g = 0; g < frame.num_groups; ++g) {
+        for (int s = 0; s < limit; ++s) {
+            const Band & b = x.bands[g * limit + s];
+            const int sf = std::clamp(static_cast<int>(b.shape + gain + 0.5f), b.min_sf, 255);
+            if (sf >= b.noise_from && (prev_noise < 0 || std::abs(b.noise_sf - prev_noise) <= 60)) {
+                noise[s] = true;
+                prev_noise = b.noise_sf;
+                out.sf[g][s] = prev_noise;
+                last = std::max(last, s + 1);
+                continue;
             }
-            q_off += width;
-            if (res.sections.sfb_cb[g][s] == 0) continue;
-            if (all_zero && first_sf >= 0) {
-                res.sf[g][s] = prev_sf;
-            } else {
-                if (first_sf < 0) first_sf = res.sf[g][s];
-                prev_sf = res.sf[g][s];
+            const int scale = quantize_band(x, b, sf, out.q);
+            if (scale >= 0) {
+                last = std::max(last, s + 1);
+                if (prev < 0) out.global_gain = scale;
+                prev = scale;
             }
+            out.sf[g][s] = prev;
         }
     }
-    res.global_gain = (first_sf >= 0) ? first_sf : 0;
+    if (prev < 0) out.global_gain = 100;
 
-    // Enforce |sf[i] - sf[i-1]| <= 60 across active bands only (sparse zero bands could widen a gap > 60).
-    // Only raises sf so min_sf stays valid, then re-quantizes any band whose sf changed.
-    struct ActiveBand { int g, s, q_off, x_off, width; };
-    ActiveBand active[kNumShortWindows * kMaxSfbLong];
-    int n_active = 0;
-    {
-        int qo = 0, xo = 0;
-        for (int g = 0; g < num_groups; g++) {
-            const int gl = group_len[g];
-            for (int s = 0; s < active_max_sfb; s++) {
-                const int width = (swb_offset[s + 1] - swb_offset[s]) * gl;
-                if (res.sections.sfb_cb[g][s] != 0) active[n_active++] = {g, s, qo, xo, width};
-                qo += width;
-                xo += width;
-            }
-            for (int s = active_max_sfb; s < cutoff_sfb; s++) {
-                xo += (swb_offset[s + 1] - swb_offset[s]) * gl;
-            }
+    int dst = 0;
+    for (int g = 0; g < frame.num_groups; ++g) {
+        for (int s = 0; s < last; ++s) {
+            if (out.sf[g][s] < 0) out.sf[g][s] = out.global_gain;
         }
+        const int width = swb[last] * frame.group_len[g];
+        const int src = x.bands[g * limit].off;
+        if (dst != src) std::memmove(out.q + dst, out.q + src, width * sizeof(int));
+        dst += width;
     }
-    bool sf_changed = false;
-    for (int i = 1; i < n_active; i++) {
-        const int p = res.sf[active[i - 1].g][active[i - 1].s];
-        int & c = res.sf[active[i].g][active[i].s];
-        if (c < p - 60) { c = p - 60; sf_changed = true; }
-    }
-    for (int i = n_active - 2; i >= 0; i--) {
-        const int nxt = res.sf[active[i + 1].g][active[i + 1].s];
-        int & c = res.sf[active[i].g][active[i].s];
-        if (c < nxt - 60) { c = nxt - 60; sf_changed = true; }
-    }
-    if (sf_changed) {
-        for (int i = 0; i < n_active; i++) {
-            const auto & ab = active[i];
-            const float mult = quant_mult(res.sf[ab.g][ab.s]);
-            for (int k = 0; k < ab.width; k++) {
-                const int xidx = ab.x_off + k;
-                const int qidx = ab.q_off + k;
-                if (xr_abs[xidx] == 0.0f) {
-                    res.q_grouped[qidx] = 0;
-                } else {
-                    const int q = std::min(kMaxQuant, static_cast<int>(xr34[xidx] * mult + kQuantOffset));
-                    res.q_grouped[qidx] = xr_sign[xidx] ? -q : q;
-                }
-            }
-        }
-        res.sections = plan_sections(res.q_grouped, is_short, num_groups, group_len, active_max_sfb, swb_offset);
-        res.global_gain = n_active > 0 ? res.sf[active[0].g][active[0].s] : 0;
-        for (int g = 0; g < num_groups; g++) {
-            for (int s = 0; s < active_max_sfb; s++) {
-                if (res.sections.sfb_cb[g][s] != 0) {
-                    res.global_gain = res.sf[g][s];
-                    g = num_groups;
-                    break;
-                }
-            }
-        }
-    }
-
-    const int sf_bits = count_scalefactor_bits(res.sections, res.global_gain, res.sf);
-    res.total_bits = fixed_overhead_bits + res.sections.section_bits + sf_bits + res.sections.spectral_bits;
-    return res;
+    out.plan = plan_sections(out.q, short_block, frame.num_groups, frame.group_len, last, swb,
+                             short_block ? nullptr : noise);
+    out.bits = out.plan.spectral_bits + out.plan.section_bits + count_scalefactor_bits(out.plan, out.global_gain, out.sf);
 }
 
 }  // namespace
@@ -246,238 +188,65 @@ void encode_aac_frame(const float * pcm_2048,
                       const RateConfig & cfg,
                       int bitrate_kbps,
                       int target_bits,
-                      int max_bits,
                       const Mdct & mdct_long,
                       const Mdct & mdct_short,
                       FrameData & frame) {
-    frame = FrameData{};
     frame.window_sequence = window_sequence;
     frame.window_shape = cur_shape;
-
-    const bool is_short = (window_sequence == kEightShort);
-    const int * swb = is_short ? cfg.swb_short : cfg.swb_long;
-    const int cutoff_sfb = cutoff_sfb_for_bitrate(cfg, is_short, bitrate_kbps);
-
-    if (is_short) {
+    const bool short_block = window_sequence == kEightShort;
+    const int * swb = short_block ? cfg.swb_short : cfg.swb_long;
+    const int limit = cutoff(cfg, short_block, bitrate_kbps);
+    if (short_block) {
         frame.num_groups = psy.num_groups;
         frame.scale_factor_grouping = psy.scale_factor_grouping;
-        for (int g = 0; g < psy.num_groups; g++) frame.group_len[g] = psy.group_len[g];
+        std::copy_n(psy.group_len, psy.num_groups, frame.group_len);
     } else {
-        frame.num_groups = 1;
         frame.group_len[0] = 1;
-        frame.scale_factor_grouping = 0;
     }
 
-    // 1. Windowed MDCT -> per-window spectrum spec[1024].
     float spec[kFrameSamples];
     compute_aac_mdct(pcm_2048, window_sequence, prev_shape, cur_shape, mdct_long, mdct_short, spec);
+    if (target_bits >= 512) frame.tns = apply_tns(spec, short_block, limit, cfg);
 
-    // 2. Apply Temporal Noise Shaping (TNS) on per-window spectra before grouping/interleaving.
-    frame.tns = apply_tns(spec, is_short, cutoff_sfb, cfg);
-
-    // 3. Interleave spectrum into bitstream order (group -> sfb -> win -> bin) up to cutoff_sfb.
-    float xr_abs[kFrameSamples]{};
-    float xr34[kFrameSamples]{};
-    int xr_sign[kFrameSamples]{};
-    const float max_xr = interleave_aac_spectrum(spec, is_short, frame.num_groups, frame.group_len,
-                                                 cutoff_sfb, swb, xr_abs, xr34, xr_sign);
-
-    // Fixed payload overhead (bits): ID_SCE(3) + tag(4) + global_gain(8) + ics_info(15 short / 11 long)
-    // + pulse(1) + tns_flag(1) + tns_data + gain_ctrl(1) + ID_END(3) + byte-align(<=7).
-    const int ics_info_bits = is_short ? 15 : 11;
-    const int fixed_no_tns = 3 + 4 + 8 + ics_info_bits + 1 + 1 + 1 + 3 + 7;
-
-    if (max_xr < 1e-4f) {
+    // Single-channel element, ICS, flags, ID_END and up to seven padding bits.
+    const int fixed = short_block ? 43 : 39;
+    Spectrum x;
+    float amplitude[kFrameSamples];
+    const float peak = interleave_aac_spectrum(spec, short_block, frame.num_groups, frame.group_len,
+                                              limit, swb, amplitude, x.power, x.sign);
+    if (peak < 1e-4f) {
         frame.tns = TnsInfo{};
-        frame.max_sfb = 0;
-        frame.global_gain = 0;
-        frame.sections.num_groups = frame.num_groups;
-        frame.payload_bits = fixed_no_tns;
+        frame.payload_bits = fixed;
         return;
     }
+    const int overhead = fixed + tns_bits(frame.tns, short_block);
+    const int budget = target_bits - overhead;
+    shape_spectrum(x, amplitude, frame, swb, limit, cfg.sample_rate, budget >= 768);
 
-    const int fixed_bits = fixed_no_tns + tns_bits(frame.tns, is_short);
-    const int budget = std::clamp(target_bits, fixed_bits + 16, max_bits);
-
-    // 4. Compute per-band min_sf (so |q| <= 8191), band energy, and masking thresholds xmin[g][sfb].
-    int min_sf[kNumShortWindows][kMaxSfbLong]{};
-    float band_energy[kNumShortWindows][kMaxSfbLong]{};
-    float xmin[kNumShortWindows][kMaxSfbLong]{};
-    const float limit = static_cast<float>(kMaxQuant) + 0.5f - kQuantOffset;
-
-    int win_base = 0;
-    int off = 0;
-    int global_min_sf = 0;
-    for (int g = 0; g < frame.num_groups; g++) {
-        const int gl = frame.group_len[g];
-        for (int s = 0; s < cutoff_sfb; s++) {
-            const int width = (swb[s + 1] - swb[s]) * gl;
-            float max34 = 0.0f;
-            double e = 0.0;
-            for (int i = 0; i < width; i++) {
-                max34 = std::max(max34, xr34[off + i]);
-                e += static_cast<double>(xr_abs[off + i]) * xr_abs[off + i];
-            }
-            off += width;
-            band_energy[g][s] = static_cast<float>(e);
-
-            if (max34 > 0.0f) {
-                const int need = static_cast<int>(std::ceil(std::log2(max34 / limit) / 0.1875f)) + 100;
-                min_sf[g][s] = std::clamp(need, 0, 255);
-            } else {
-                min_sf[g][s] = 0;
-            }
-            global_min_sf = std::max(global_min_sf, min_sf[g][s]);
-
-            if (is_short) {
-                float max_smr = 1e-4f;
-                for (int w = 0; w < gl; w++) max_smr = std::max(max_smr, psy.smr_short[win_base + w][s]);
-                const float ath = psy.ath_short[s] * static_cast<float>(gl);
-                xmin[g][s] = std::max(ath, band_energy[g][s] / max_smr);
-            } else {
-                xmin[g][s] = std::max(psy.ath_long[s], band_energy[g][s] / psy.smr_long[s]);
-            }
+    // Half steps let bands with different fractional offsets cross their
+    // quantization boundaries separately. Only the best trial needs to survive.
+    Quantization trials[2];
+    int best = 0;
+    int lo = -150, hi = 150;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        auto & candidate = trials[1 - best];
+        quantize(x, swb, limit, frame, mid * 0.5f, candidate);
+        if (candidate.bits <= budget) {
+            best = 1 - best;
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
         }
-        win_base += gl;
     }
 
-    // 5. Outer noise-shaping loop + inner rate-control binary search.
-    int delta_sf[kNumShortWindows][kMaxSfbLong]{};
-    EvalResult best;
-    bool has_best = false;
-    int best_over = 10000;
-    double best_log_nmr = 1e30;
-    double best_dist = 1e30;
-
-    int prev_base = std::clamp(global_min_sf + 20, 0, 255);
-
-    for (int iter = 0; iter < 24; iter++) {
-        // Find smallest base_gain in [0, 255] fitting budget via binary search.
-        int lo = 0;
-        int hi = 255;
-        int best_g = -1;
-        EvalResult cur;
-
-        // First probe around prev_base to narrow bracket quickly.
-        {
-            EvalResult probe = evaluate_gain(xr_abs, xr34, xr_sign, is_short, frame.num_groups, frame.group_len,
-                                             cutoff_sfb, swb, min_sf, delta_sf, prev_base, fixed_bits);
-            if (probe.total_bits <= budget) {
-                best_g = prev_base;
-                cur = probe;
-                hi = prev_base - 1;
-            } else {
-                lo = prev_base + 1;
-            }
-        }
-        while (lo <= hi) {
-            const int mid = (lo + hi) / 2;
-            EvalResult cand = evaluate_gain(xr_abs, xr34, xr_sign, is_short, frame.num_groups, frame.group_len,
-                                            cutoff_sfb, swb, min_sf, delta_sf, mid, fixed_bits);
-            if (cand.total_bits <= budget) {
-                best_g = mid;
-                cur = cand;
-                hi = mid - 1;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        if (best_g < 0) break;
-        prev_base = best_g;
-
-        // Measure per-band quantization distortion vs xmin.
-        int over = 0;
-        double sum_log_nmr = 0.0;
-        double total_dist = 0.0;
-        float nmr[kNumShortWindows][kMaxSfbLong]{};
-
-        int q_off = 0;
-        int x_off = 0;
-        for (int g = 0; g < frame.num_groups; g++) {
-            const int gl = frame.group_len[g];
-            for (int s = 0; s < cutoff_sfb; s++) {
-                const int width = (swb[s + 1] - swb[s]) * gl;
-                if (band_energy[g][s] == 0.0f) {
-                    x_off += width;
-                    if (s < cur.max_sfb) q_off += width;
-                    continue;
-                }
-                double d = 0.0;
-                if (s < cur.max_sfb) {
-                    const double scale = dequant_mult(cur.sf[g][s]);
-                    for (int i = 0; i < width; i++) {
-                        const double recon = static_cast<double>(pow43(std::abs(cur.q_grouped[q_off + i]))) * scale;
-                        const double err = static_cast<double>(xr_abs[x_off + i]) - recon;
-                        d += err * err;
-                    }
-                    q_off += width;
-                } else {
-                    d = band_energy[g][s];
-                }
-                x_off += width;
-                total_dist += d;
-                nmr[g][s] = static_cast<float>(d / static_cast<double>(xmin[g][s]));
-                if (nmr[g][s] > 1.0f) {
-                    over++;
-                    sum_log_nmr += std::log(static_cast<double>(nmr[g][s]));
-                }
-            }
-        }
-
-        const bool better = !has_best ||
-                            (over < best_over) ||
-                            (over == best_over && over == 0 && total_dist < best_dist) ||
-                            (over == best_over && over > 0 && sum_log_nmr < best_log_nmr);
-        if (better) {
-            best = cur;
-            has_best = true;
-            best_over = over;
-            best_log_nmr = sum_log_nmr;
-            best_dist = total_dist;
-        }
-
-        if (over == 0) break;
-
-        // Sharpen bands with distortion above masking threshold by decrementing delta_sf, capped to [-50, 0].
-        int min_d = 0;
-        bool changed = false;
-        for (int g = 0; g < frame.num_groups; g++) {
-            for (int s = 0; s < cutoff_sfb; s++) {
-                if (nmr[g][s] > 1.0f && delta_sf[g][s] > -50) {
-                    delta_sf[g][s]--;
-                    changed = true;
-                }
-                min_d = std::min(min_d, delta_sf[g][s]);
-            }
-        }
-        if (!changed || min_d <= -50) break;
-    }
-
-    if (!has_best) {
-        int zero_delta[kNumShortWindows][kMaxSfbLong]{};
-        best = evaluate_gain(xr_abs, xr34, xr_sign, is_short, frame.num_groups, frame.group_len,
-                             cutoff_sfb, swb, min_sf, zero_delta, 255, fixed_bits);
-    }
-
-    // Drop TNS if quantization zeroed out all bands at and above TNS start_band.
-    if (frame.tns.present) {
-        const int num_swb = is_short ? cfg.num_swb_short : cfg.num_swb_long;
-        bool any_active = false;
-        for (int w = 0; w < frame.tns.num_windows; w++) {
-            if (frame.tns.win[w].n_filt > 0) {
-                const int start_band = num_swb - frame.tns.win[w].length;
-                if (best.max_sfb > start_band) any_active = true;
-            }
-        }
-        if (!any_active) frame.tns.present = false;
-    }
-
-    frame.max_sfb = best.max_sfb;
-    frame.global_gain = best.global_gain;
-    std::memcpy(frame.sf, best.sf, sizeof(frame.sf));
-    std::memcpy(frame.q_grouped, best.q_grouped, sizeof(frame.q_grouped));
-    frame.sections = best.sections;
-    frame.payload_bits = best.total_bits;
+    const auto & q = trials[best];
+    frame.max_sfb = q.plan.max_sfb;
+    frame.global_gain = q.global_gain;
+    std::memcpy(frame.sf, q.sf, sizeof(frame.sf));
+    std::memcpy(frame.q_grouped, q.q, sizeof(frame.q_grouped));
+    frame.sections = q.plan;
+    frame.payload_bits = q.bits + overhead;
 }
 
 }  // namespace irodori::audio::aac

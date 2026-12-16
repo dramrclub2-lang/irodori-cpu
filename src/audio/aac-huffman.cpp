@@ -2,8 +2,8 @@
 
 #include <algorithm>
 #include <array>
-#include <climits>
 #include <cstdlib>
+#include <stdexcept>
 
 #include "audio/bitwriter.h"
 
@@ -33,8 +33,7 @@ int section_header_bits(int sect_len, bool is_short) {
     return 4 + (sect_len / esc + 1) * len_bits;
 }
 
-// The largest band holds 160 pairs. Even the escape book needs fewer
-// than 64 bits per pair, so the seven counts fit in 16-bit lanes.
+// Even an entire frame of 512 pairs at 64 bits each fits in 16-bit lanes.
 struct PairBits {
     uint16_t bits[7]{};
 };
@@ -114,7 +113,8 @@ SectionPlan plan_sections(const int * q_grouped,
                           int num_groups,
                           const int * group_len,
                           int max_sfb,
-                          const int * swb_offset) {
+                          const int * swb_offset,
+                          const bool * noise) {
     SectionPlan plan;
     plan.num_groups = num_groups;
     plan.max_sfb = max_sfb;
@@ -123,19 +123,26 @@ SectionPlan plan_sections(const int * q_grouped,
     int group_off = 0;
     for (int g = 0; g < num_groups; g++) {
         const int gl = group_len[g];
-        int band_cost[kMaxSfbLong][12];
+        int band_cost[kMaxSfbLong][kNoise + 1];
         int dp[kMaxSfbLong + 1]{};
         int prev_s[kMaxSfbLong + 1], prev_cb[kMaxSfbLong + 1];
-        int cost[12], start[12]{};
-        std::fill(cost, cost + 12, kInfBits);
+        int cost[kNoise + 1], start[kNoise + 1]{};
+        std::fill(cost, cost + kNoise + 1, kInfBits);
         const int header = section_header_bits(1, is_short);
         const int escape = is_short ? 7 : 31;
         for (int s = 1; s <= max_sfb; ++s) {
             const int width = (swb_offset[s] - swb_offset[s - 1]) * gl;
-            band_costs(q_grouped + group_off, width, band_cost[s - 1]);
+            auto & row = band_cost[s - 1];
+            if (noise && noise[g * max_sfb + s - 1]) {
+                std::fill(row, row + kNoise, kInfBits);
+                row[kNoise] = 0;
+            } else {
+                band_costs(q_grouped + group_off, width, row);
+                row[12] = row[kNoise] = kInfBits;  // Book 12 is reserved.
+            }
             group_off += width;
             dp[s] = kInfBits;
-            for (int cb = 0; cb < 12; ++cb) {
+            for (int cb = 0; cb <= kNoise; ++cb) {
                 const int bits = band_cost[s - 1][cb];
                 if (bits == kInfBits) {
                     cost[cb] = kInfBits;
@@ -192,21 +199,44 @@ SectionPlan plan_sections(const int * q_grouped,
     return plan;
 }
 
-int count_scalefactor_bits(const SectionPlan & plan,
-                           int global_gain,
-                           const int sf[kNumShortWindows][kMaxSfbLong]) {
-    int prev = global_gain;
+namespace {
+
+// Spectral and noise bands have separate DPCM histories. The first
+// noise energy uses a 9-bit offset relative to global_gain - 90.
+int scalefactors(BitWriter * bw, const SectionPlan & plan, int global_gain,
+                 const int sf[kNumShortWindows][kMaxSfbLong]) {
+    int spectral = global_gain;
+    int noise = global_gain - 90;
+    bool first_noise = true;
     int bits = 0;
-    for (int g = 0; g < plan.num_groups; g++) {
-        for (int s = 0; s < plan.max_sfb; s++) {
-            if (plan.sfb_cb[g][s] == 0) continue;
+    for (int g = 0; g < plan.num_groups; ++g) {
+        for (int s = 0; s < plan.max_sfb; ++s) {
+            const int cb = plan.sfb_cb[g][s];
+            if (cb == 0) continue;
+            int & prev = cb == kNoise ? noise : spectral;
             const int diff = sf[g][s] - prev;
-            if (diff < -60 || diff > 60) return -1;
-            bits += kSfHuffLen[diff + 60];
             prev = sf[g][s];
+            if (cb == kNoise && first_noise) {
+                if (diff < -256 || diff > 255) throw std::logic_error("AAC noise energy out of range");
+                if (bw) bw->put(diff + 256, 9);
+                bits += 9;
+                first_noise = false;
+            } else {
+                if (diff < -60 || diff > 60) throw std::logic_error("AAC scalefactor delta out of range");
+                if (bw) bw->put(kSfHuffCod[diff + 60], kSfHuffLen[diff + 60]);
+                bits += kSfHuffLen[diff + 60];
+            }
         }
     }
     return bits;
+}
+
+}  // namespace
+
+int count_scalefactor_bits(const SectionPlan & plan,
+                           int global_gain,
+                           const int sf[kNumShortWindows][kMaxSfbLong]) {
+    return scalefactors(nullptr, plan, global_gain, sf);
 }
 
 void write_section_data(BitWriter & bw, const SectionPlan & plan, bool is_short) {
@@ -230,15 +260,7 @@ void write_scalefactor_data(BitWriter & bw,
                             const SectionPlan & plan,
                             int global_gain,
                             const int sf[kNumShortWindows][kMaxSfbLong]) {
-    int prev = global_gain;
-    for (int g = 0; g < plan.num_groups; g++) {
-        for (int s = 0; s < plan.max_sfb; s++) {
-            if (plan.sfb_cb[g][s] == 0) continue;
-            const int diff = std::clamp(sf[g][s] - prev, -60, 60);
-            bw.put(kSfHuffCod[diff + 60], kSfHuffLen[diff + 60]);
-            prev += diff;
-        }
-    }
+    scalefactors(&bw, plan, global_gain, sf);
 }
 
 void write_spectral_data(BitWriter & bw,
@@ -258,7 +280,7 @@ void write_spectral_data(BitWriter & bw,
 
         for (int i = 0; i < plan.num_sec[g]; i++) {
             const Section & sec = plan.sec[g][i];
-            if (sec.cb == 0) continue;
+            if (sec.cb == 0 || sec.cb == kNoise) continue;
             const Codebook & book = kCodebooks[sec.cb];
             const int start = sfb_off[sec.start];
             const int end = sfb_off[sec.end];

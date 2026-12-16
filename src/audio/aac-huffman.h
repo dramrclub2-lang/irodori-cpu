@@ -26,8 +26,10 @@ extern const uint32_t kSfHuffCod[121];
 // ISO/IEC 13818-7 Tables A.2..A.12 (index 1..11; index 0 is ZERO_HCB).
 extern const Codebook kCodebooks[12];
 
+constexpr int kNoise = 13;
+
 struct Section {
-    int cb = 0;      // 0..11
+    int cb = 0;
     int start = 0;   // first sfb in section
     int end = 0;     // one past last sfb in section
 };
@@ -49,10 +51,10 @@ SectionPlan plan_sections(const int * q_grouped,
                           int num_groups,
                           const int * group_len,
                           int max_sfb,
-                          const int * swb_offset);
+                          const int * swb_offset,
+                          const bool * noise = nullptr);
 
 // Count bits of scale_factor_data() for active bands (sfb_cb[g][sfb] != 0) given global_gain and sf[g][sfb].
-// Returns -1 if any differential scalefactor exceeds [-60, +60].
 int count_scalefactor_bits(const SectionPlan & plan,
                            int global_gain,
                            const int sf[kNumShortWindows][kMaxSfbLong]);
