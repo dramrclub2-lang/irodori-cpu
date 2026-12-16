@@ -162,22 +162,39 @@ void term_rows(const Term & term, int64_t r0, int64_t nr, int64_t bytes, const v
 
 inline int64_t output_tiles(const Packed & w) { return w.format == Format::Int8 ? tiles8(w.out) : tiles(w.out); }
 
-/** The tiles of p's output columns t_begin to t_end over rows r_begin to r_end. */
-void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin, int64_t t_end, const void * zeros,
-              const float * zero_scale);
+using Rows = void(const Product &, int64_t, int64_t, int64_t, int64_t, const void *, const float *);
+Rows run_vnni, run_bf16, run_skx_int8, run_skx_bf16;
 
-/** A product with a single output channel, codec.dec.conv_out's (avx512-codec.cpp). */
-void run_rows_out1(const Product & p, int64_t r_begin, int64_t r_end, const void * zeros, const float * zero_scale);
+struct Products {
+    Rows * int8;
+    Rows * bf16;
 
-/** The products, shared out to the threads by rows and output tiles. */
-void run(const std::vector<Product> & ps);
+    void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) const;
+    void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y) const;
+    void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work) const;
+    void conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y) const;
+    void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                      int64_t dilation, float * y) const;
+    void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                              int64_t stride, float * y) const;
+    float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work) const;
 
-/**
- * A residual unit whose conv1 runs through the DFT (avx512-spectral.cpp), in place: each group of blocks of a phase
- * reads its input frames as their snakes and writes its sums, so a group's neighbours read the frames beyond it from
- * copies taken before any is written.
- */
-void spectral_unit(float * x, int64_t t, const ResidualUnit & u);
+    /** The tiles of p's output columns t_begin to t_end over rows r_begin to r_end. */
+    void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin, int64_t t_end, const void * zeros,
+                  const float * zero_scale) const;
+
+    /** The products, shared out to the threads by rows and output tiles. */
+    void run(const std::vector<Product> & ps) const;
+
+    /**
+     * A residual unit whose conv1 runs through the DFT (avx512-spectral.cpp), in place: each group of blocks of a phase
+     * reads its input frames as their snakes and writes its sums, so a group's neighbours read the frames beyond it from
+     * copies taken before any is written.
+     */
+    void spectral_unit(float * x, int64_t t, const ResidualUnit & u) const;
+};
+
+void run_rows_out1(const Product & p, int64_t r_begin, int64_t r_end, const void * zeros);
 
 /** conv1d's product: output row r of tap j reads input row r + j d - (k - 1) d / 2, zero beyond the input. */
 Product convolution(const Input & in, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y);

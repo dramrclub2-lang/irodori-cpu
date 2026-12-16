@@ -1,6 +1,4 @@
-// The AVX-512 matrix products: the tiles of F32, F16, BF16 (vdpbf16ps) and int8 (vpdpbusd) products that convolutions,
-// linear layers and the codec's residual units (avx512-codec.cpp) run on, over the weights avx512-pack.cpp packs. A
-// precision's instructions run only once the CPU is known to have them.
+// Convolutions and linear layers for the AVX-512 family. Each set supplies the products of rounded rows.
 
 #include <immintrin.h>
 
@@ -27,13 +25,6 @@ thread_local Scratch<float> t_pre_row;
 
 namespace {
 
-// vpdpbusd by its intrinsic. An inline asm with a "+v" operand, which GCC 14 ran 1.3% faster in the codec, made GCC
-// 11 (CI's, which builds the releases) keep all 24 accumulators on the stack, a load and a store around every
-// vpdpbusd: 0.1.6's release ran its int8 products at 0.44 of the speed, the whole worker at 0.6 of 0.1.5's on Muse and
-// the development machine. With the intrinsic, GCC 11, 12, 13 and 14 and clang 18 ran within 1.5% of each other
-// (development machine, 2026-12-15).
-inline void dpbusd(__m512i & acc, __m512i u8_a, __m512i s8_b) { acc = _mm512_dpbusd_epi32(acc, u8_a, s8_b); }
-
 template <Format F> void tile(const Product & p, int64_t r0, int64_t nr, int64_t t, const void * zeros) {
     const Packed & w = *p.w;
     const int64_t cols = std::min<int64_t>(kCols, w.out - t * kCols), ot = tiles(w.out);
@@ -44,40 +35,26 @@ template <Format F> void tile(const Product & p, int64_t r0, int64_t nr, int64_t
         acc0[rr] = b0;
         acc1[rr] = b1;
     }
-    const int64_t row = F == Format::BF16 ? even(w.in) : w.in;
+    const int64_t row = w.in;
     for (int j = 0; j < p.n_terms; j++) {
         const Term & term = p.terms[j];
         const uint8_t * xr[kRows];
         term_rows<kRows>(term, r0, nr, row_bytes(w), zeros, xr);
-        if constexpr (F == Format::BF16) {
-            const uint16_t * wp = static_cast<const uint16_t *>(w.values) + (term.tap * ot + t) * row * kCols;
-            for (int64_t i = 0; i < row; i += 2) {
-                const __m512bh w0 = (__m512bh) _mm512_loadu_si512(wp + i * kCols), w1 = (__m512bh) _mm512_loadu_si512(wp + i * kCols + 32);
-                UNROLL for (int rr = 0; rr < kRows; rr++) {
-                    int32_t pair;
-                    std::memcpy(&pair, xr[rr] + i * 2, 4);
-                    const __m512bh b = (__m512bh) _mm512_set1_epi32(pair);
-                    acc0[rr] = _mm512_dpbf16_ps(acc0[rr], w0, b);
-                    acc1[rr] = _mm512_dpbf16_ps(acc1[rr], w1, b);
-                }
+        using W = std::conditional_t<F == Format::F16, uint16_t, float>;
+        const W * wp = static_cast<const W *>(w.values) + (term.tap * ot + t) * row * kCols;
+        for (int64_t i = 0; i < row; i++) {
+            __m512 w0, w1;
+            if constexpr (F == Format::F16) {
+                w0 = _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(wp + i * kCols)));
+                w1 = _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(wp + i * kCols + 16)));
+            } else {
+                w0 = _mm512_loadu_ps(wp + i * kCols);
+                w1 = _mm512_loadu_ps(wp + i * kCols + 16);
             }
-        } else {
-            using W = std::conditional_t<F == Format::F16, uint16_t, float>;
-            const W * wp = static_cast<const W *>(w.values) + (term.tap * ot + t) * row * kCols;
-            for (int64_t i = 0; i < row; i++) {
-                __m512 w0, w1;
-                if constexpr (F == Format::F16) {
-                    w0 = _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(wp + i * kCols)));
-                    w1 = _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(wp + i * kCols + 16)));
-                } else {
-                    w0 = _mm512_loadu_ps(wp + i * kCols);
-                    w1 = _mm512_loadu_ps(wp + i * kCols + 16);
-                }
-                UNROLL for (int rr = 0; rr < kRows; rr++) {
-                    const __m512 b = _mm512_set1_ps(reinterpret_cast<const float *>(xr[rr])[i]);
-                    acc0[rr] = _mm512_fmadd_ps(b, w0, acc0[rr]);
-                    acc1[rr] = _mm512_fmadd_ps(b, w1, acc1[rr]);
-                }
+            UNROLL for (int rr = 0; rr < kRows; rr++) {
+                const __m512 b = _mm512_set1_ps(reinterpret_cast<const float *>(xr[rr])[i]);
+                acc0[rr] = _mm512_fmadd_ps(b, w0, acc0[rr]);
+                acc1[rr] = _mm512_fmadd_ps(b, w1, acc1[rr]);
             }
         }
     }
@@ -86,106 +63,6 @@ template <Format F> void tile(const Product & p, int64_t r0, int64_t nr, int64_t
         float * yr = p.y + (r0 + rr - p.y_from) * p.y_stride + t * kCols;
         _mm512_mask_storeu_ps(yr, m0, acc0[rr]);
         _mm512_mask_storeu_ps(yr + 16, m1, acc1[rr]);
-    }
-}
-
-// Each term's integer sums, from -128 times the weights' sum, times the weights' and the input row's scales, added to
-// the float32 sums term after term, as the plain kernels add them. With a scale for each block of 32, as Q8_0 has, the
-// conversions took a tenth of the products' time; a scale for each row cut the codec's time at int8 by 11% and a step
-// of the DiT's by 10 to 12%, the CER unchanged (development machine, 2026-12-13).
-//
-// One tap (term j) of an 8x48 int8 product over rows [r_begin, r_end) (at most kChunk rows so y stays in L1d).
-// Keeping the tap loop outside the row loop keeps one tap's weight panel (9-37 KB in the codec) hot in L1d across all
-// 12 row tiles while writing/accumulating directly into p.y with zero stack acc buffer.
-template <int C, bool FirstTap>
-void tap_int8_cols(const Product & p, int j, int64_t r_begin, int64_t r_end, int64_t t, int64_t cols,
-                   const void * zeros, const float * zero_scale) {
-    const Packed & w = *p.w;
-    const int64_t ot = tiles8(w.out), padded = blocks(w.in) * kBlock;
-    const Term & term = p.terms[j];
-    const size_t at = (size_t) (term.tap * ot + t);
-    const int8_t * wp = static_cast<const int8_t *>(w.values) + at * (size_t) padded * kCols8;
-
-    __mmask16 mask[C];
-    __m512 bias[C], cv[C];
-    __m512i sum_init[C];
-    UNROLL for (int c = 0; c < C; c++) {
-        mask[c] = lanes(cols - c * 16);
-        if constexpr (FirstTap) bias[c] = _mm512_maskz_loadu_ps(mask[c], p.bias + t * kCols8 + c * 16);
-        cv[c] = _mm512_loadu_ps(w.scales.data() + at * kCols8 + c * 16);
-        sum_init[c] = _mm512_loadu_si512(w.sums.data() + at * kCols8 + c * 16);
-    }
-
-    for (int64_t r0 = r_begin; r0 < r_end; r0 += kRows8) {
-        const int64_t nr = std::min<int64_t>(kRows8, r_end - r0);
-        __m512i iv[kRows8][C];
-        UNROLL for (int rr = 0; rr < kRows8; rr++) {
-            UNROLL for (int c = 0; c < C; c++) iv[rr][c] = sum_init[c];
-        }
-        const float * xs[kRows8];
-        if (nr == kRows8 && r0 >= term.lo && r0 + kRows8 <= term.hi) {
-            const int64_t first = r0 + term.offset;
-            const uint8_t * xb = static_cast<const uint8_t *>(term.x) + first * padded;
-            UNROLL for (int rr = 0; rr < kRows8; rr++) xs[rr] = p.x_scales + first + rr;
-            for (int64_t k = 0; k < padded; k += 4) {
-                const int8_t * wk = wp + k * kCols8;
-                __m512i wv[C];
-                UNROLL for (int c = 0; c < C; c++) wv[c] = _mm512_loadu_si512(wk + c * 64);
-                UNROLL for (int rr = 0; rr < kRows8; rr++) {
-                    int32_t four;
-                    std::memcpy(&four, xb + rr * padded + k, 4);
-                    const __m512i x4 = _mm512_set1_epi32(four);
-                    UNROLL for (int c = 0; c < C; c++) dpbusd(iv[rr][c], x4, wv[c]);
-                }
-            }
-        } else {
-            const uint8_t * xr[kRows8];
-            term_rows<kRows8>(term, r0, nr, padded, zeros, xr, p.x_scales, zero_scale, xs);
-            for (int64_t k = 0; k < padded; k += 4) {
-                const int8_t * wk = wp + k * kCols8;
-                __m512i wv[C];
-                UNROLL for (int c = 0; c < C; c++) wv[c] = _mm512_loadu_si512(wk + c * 64);
-                UNROLL for (int rr = 0; rr < kRows8; rr++) {
-                    int32_t four;
-                    std::memcpy(&four, xr[rr] + k, 4);
-                    const __m512i x4 = _mm512_set1_epi32(four);
-                    UNROLL for (int c = 0; c < C; c++) dpbusd(iv[rr][c], x4, wv[c]);
-                }
-            }
-        }
-        UNROLL for (int rr = 0; rr < kRows8; rr++) {
-            if (rr >= nr) break;
-            const __m512 scale = _mm512_set1_ps(*xs[rr]);
-            float * yr = p.y + (r0 + rr - p.y_from) * p.y_stride + t * kCols8;
-            UNROLL for (int c = 0; c < C; c++) {
-                __m512 base;
-                if constexpr (FirstTap) {
-                    base = bias[c];
-                } else {
-                    base = _mm512_maskz_loadu_ps(mask[c], yr + c * 16);
-                }
-                _mm512_mask_storeu_ps(yr + c * 16, mask[c], _mm512_fmadd_ps(_mm512_cvtepi32_ps(iv[rr][c]), _mm512_mul_ps(cv[c], scale), base));
-            }
-        }
-    }
-}
-
-void run_int8_tile(const Product & p, int64_t r_begin, int64_t r_end, int64_t t, const void * zeros, const float * zero_scale) {
-    const int64_t cols = std::min<int64_t>(kCols8, p.w->out - t * kCols8);
-    if (p.n_terms <= 0 || r_begin >= r_end) return;
-    const int64_t step = p.n_terms > 1 ? kChunk : (r_end - r_begin);
-    for (int64_t rb = r_begin; rb < r_end; rb += step) {
-        const int64_t re = std::min(r_end, rb + step);
-        if (cols > 32) {
-            tap_int8_cols<3, true>(p, 0, rb, re, t, cols, zeros, zero_scale);
-            for (int j = 1; j < p.n_terms; j++) tap_int8_cols<3, false>(p, j, rb, re, t, cols, zeros, zero_scale);
-        } else if (cols > 16) {
-            tap_int8_cols<2, true>(p, 0, rb, re, t, cols, zeros, zero_scale);
-            for (int j = 1; j < p.n_terms; j++) tap_int8_cols<2, false>(p, j, rb, re, t, cols, zeros, zero_scale);
-        } else {
-            tap_int8_cols<1, true>(p, 0, rb, re, t, cols, zeros, zero_scale);
-            for (int j = 1; j < p.n_terms; j++) tap_int8_cols<1, false>(p, j, rb, re, t, cols, zeros, zero_scale);
-        }
     }
 }
 
@@ -233,15 +110,13 @@ template <int R> void tile_q8(const Product & p, int64_t r0, int64_t nr, int64_t
 }  // namespace
 
 /** The tiles of p's output columns t_begin to t_end over rows r_begin to r_end. */
-void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin, int64_t t_end, const void * zeros,
-              const float * zero_scale) {
-    if (p.w->out == 1 && p.y_stride == 1 && t_begin == 0 && t_end == 1) {
-        run_rows_out1(p, r_begin, r_end, zeros, zero_scale);
-        return;
-    }
+void Products::run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin, int64_t t_end, const void * zeros,
+              const float * zero_scale) const {
     const Format f = p.w->format;
-    if (f == Format::Int8) {
-        for (int64_t t = t_begin; t < t_end; t++) run_int8_tile(p, r_begin, r_end, t, zeros, zero_scale);
+    if (f == Format::Int8) return int8(p, r_begin, r_end, t_begin, t_end, zeros, zero_scale);
+    if (f == Format::BF16) return bf16(p, r_begin, r_end, t_begin, t_end, zeros, zero_scale);
+    if (p.w->out == 1 && p.y_stride == 1 && t_begin == 0 && t_end == 1) {
+        run_rows_out1(p, r_begin, r_end, zeros);
         return;
     }
     if (f == Format::Q8_0) {
@@ -262,7 +137,7 @@ void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin
             switch (f) {
                 case Format::F32: tile<Format::F32>(p, r, nr, t, zeros); break;
                 case Format::F16: tile<Format::F16>(p, r, nr, t, zeros); break;
-                case Format::BF16: tile<Format::BF16>(p, r, nr, t, zeros); break;
+                case Format::BF16:
                 case Format::Int8:
                 case Format::Q8_0: break;
             }
@@ -270,7 +145,7 @@ void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin
     }
 }
 
-void run(const std::vector<Product> & ps) {
+void Products::run(const std::vector<Product> & ps) const {
     struct Job {
         const Product * p;
         int64_t r_begin, r_end, t_begin, t_end;
@@ -330,12 +205,12 @@ Product convolution(const Input & in, int64_t t, const Packed & w, const float *
 
 namespace {
 
-void convolve(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y, const Snake * pre) {
+void convolve(const Products & products, const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y, const Snake * pre) {
     const Input in(w, x, t, pre);
-    run({convolution(in, t, w, bias, dilation, y)});
+    products.run({convolution(in, t, w, bias, dilation, y)});
 }
 
-void convolve_transposed(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y,
+void convolve_transposed(const Products & products, const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y,
                          const Snake * pre) {
     // Output sample f * s + j of phase j is tap j + s/2 of input frame f, plus tap j + s/2 + s of frame f - 1 in the
     // first half of the phases or tap j - s/2 of frame f + 1 in the second: two terms per phase.
@@ -346,9 +221,11 @@ void convolve_transposed(const float * x, int64_t t, const Packed & w, const flo
         Product p{y + j * w.out, stride * w.out, t, &w, bias, in.scales, {}, 2};
         p.terms[0] = {in.x, 0, 0, t, j + half};
         p.terms[1] = j < half ? Term{in.x, -1, 1, t, j + half + stride} : Term{in.x, 1, 0, t - 1, j - half};
+        // The two scaled integer sums must reach the FMA in tap order, as in the plain convolution.
+        if (w.format == Format::Int8 && j >= half) std::swap(p.terms[0], p.terms[1]);
         ps.push_back(p);
     }
-    run(ps);
+    products.run(ps);
 }
 
 }  // namespace
@@ -360,11 +237,11 @@ void release_products_scratch() {
     t_pre_row = {};
 }
 
-void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) {
-    convolve(x, t, w, bias, dilation, y, nullptr);
+void Products::conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) const {
+    convolve(*this, x, t, w, bias, dilation, y, nullptr);
 }
 
-void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work) {
+void Products::linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work) const {
     if (n <= 0) return;
     const float * src = x;
     const RmsModulate * fused_mod = nullptr;
@@ -394,22 +271,22 @@ void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, con
     run(ps);
 }
 
-void conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y) {
-    convolve_transposed(x, t, w, bias, stride, y, nullptr);
+void Products::conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y) const {
+    convolve_transposed(*this, x, t, w, bias, stride, y, nullptr);
 }
 
-void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
-                  int64_t dilation, float * y) {
-    if (rounds_input(w)) return convolve(x, t, w, bias, dilation, y, &s);
+void Products::snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                  int64_t dilation, float * y) const {
+    if (rounds_input(w)) return convolve(*this, x, t, w, bias, dilation, y, &s);
     snake(x, work, t, w.in, s.alpha, s.inv_alpha);
-    convolve(work, t, w, bias, dilation, y, nullptr);
+    convolve(*this, work, t, w, bias, dilation, y, nullptr);
 }
 
-void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
-                          int64_t stride, float * y) {
-    if (rounds_input(w)) return convolve_transposed(x, t, w, bias, stride, y, &s);
+void Products::snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                          int64_t stride, float * y) const {
+    if (rounds_input(w)) return convolve_transposed(*this, x, t, w, bias, stride, y, &s);
     snake(x, work, t, w.in, s.alpha, s.inv_alpha);
-    convolve_transposed(work, t, w, bias, stride, y, nullptr);
+    convolve_transposed(*this, work, t, w, bias, stride, y, nullptr);
 }
 
 }  // namespace avx512

@@ -10,6 +10,31 @@
 
 namespace irodori::avx512 {
 
+// Round to nearest even as bf16_bits does, including denormals and quiet NaNs.
+inline __m256i narrow(__m512 x) {
+    const __m512i u = _mm512_castps_si512(x);
+    const __m512i mag = _mm512_and_si512(u, _mm512_set1_epi32(0x7fffffff));
+    const __m512i lsb = _mm512_and_si512(_mm512_srli_epi32(u, 16), _mm512_set1_epi32(1));
+    __m512i v = _mm512_add_epi32(u, _mm512_add_epi32(lsb, _mm512_set1_epi32(0x7fff)));
+    v = _mm512_mask_and_epi32(v, _mm512_cmplt_epi32_mask(mag, _mm512_set1_epi32(0x00800000)), u, _mm512_set1_epi32(INT32_MIN));
+    v = _mm512_mask_or_epi32(v, _mm512_cmpgt_epi32_mask(mag, _mm512_set1_epi32(0x7f800000)), u, _mm512_set1_epi32(0x400000));
+    return _mm512_cvtepi32_epi16(_mm512_srli_epi32(v, 16));
+}
+
+inline __m512 high(__m512i x) {
+    return _mm512_castsi512_ps(_mm512_and_si512(x, _mm512_set1_epi32(-65536)));
+}
+
+inline __m512 low(__m512i x) {
+    return _mm512_castsi512_ps(_mm512_slli_epi32(x, 16));
+}
+
+// vdpbf16ps adds the high product first.
+inline __m512 dot_bf16(__m512 acc, __m512i a, __m512i b) {
+    return _mm512_fmadd_ps(low(a), low(b), _mm512_fmadd_ps(high(a), high(b), acc));
+}
+
+
 // The packed weights' tiles of output channels, which pack() lays out and the products read.
 // int8 takes 48 (three vectors by 8 rows, 24 accumulators), which divides each of the codec's widths (96 to 768).
 constexpr int64_t kCols = 32;
@@ -29,16 +54,7 @@ inline int64_t even(int64_t in) { return (in + 1) / 2 * 2; }
 
 void pack(const Source & w, Format format, Packed & p);
 
-void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y);
-void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y);
-void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work);
-void conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y);
 void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha);
-void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
-                  int64_t dilation, float * y);
-void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
-                          int64_t stride, float * y);
-float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work);
 void rms_norm_modulate(const float * x, int64_t rows, int64_t dim, float eps, const float * shift, const float * scale, float * y);
 void release_products_scratch();
 void release_codec_scratch();
@@ -70,11 +86,9 @@ inline void round_row(const Packed & w, const float * xr, uint16_t * bf16, uint8
     const int64_t in = w.in;
     if (w.format == Format::BF16) {
         int64_t i = 0;
-        // vcvtneps2bf16 rounds as bf16_bits does, whatever MXCSR says: to nearest even, a denormal to a signed zero and
-        // a NaN kept quiet.
         for (; i + 16 <= in; i += 16) {
-            const __m256bh rounded = _mm512_cvtneps_pbh(_mm512_loadu_ps(xr + i));
-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(bf16 + i), (__m256i) rounded);
+            const __m256i rounded = narrow(_mm512_loadu_ps(xr + i));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(bf16 + i), rounded);
         }
         for (; i < in; i++) bf16[i] = bf16_bits(xr[i]);
         if (even(in) > in) bf16[in] = 0;
@@ -111,7 +125,7 @@ inline void round_modulated_row(const Packed & w, const float * xr, const RmsMod
             const __m512 sv = _mm512_add_ps(_mm512_loadu_ps(mod.scale + i), one);
             const __m512 sh = _mm512_loadu_ps(mod.shift + i);
             const __m512 yv = _mm512_fmadd_ps(_mm512_mul_ps(xv, norm), sv, sh);
-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(bf16 + i), (__m256i) _mm512_cvtneps_pbh(yv));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(bf16 + i), narrow(yv));
         }
         if (i < in) {
             const __mmask16 m = lanes(in - i);
@@ -206,7 +220,7 @@ inline void snake_round(const Packed & w, const float * xr, const float * a, flo
     };
     if (w.format == Format::BF16) {
         auto store = [&](int64_t i, __m512 y) {
-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(bf16 + i), (__m256i) _mm512_cvtneps_pbh(y));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(bf16 + i), narrow(y));
         };
         int64_t i = 0;
         for (; i + 32 <= in; i += 32) {

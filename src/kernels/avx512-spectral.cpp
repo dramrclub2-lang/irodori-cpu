@@ -87,7 +87,7 @@ void store_rows(const Packed & w, const float * v, bool complex, int64_t c, uint
  * with `pre`, its snake is taken as it is read, as snake_row() takes it.
  */
 template <class Row>
-void spectral_rows(const Packed * bins, int64_t c, int64_t s0, int64_t s1, const Row & row, const Snake * pre,
+void spectral_rows(const Products & products, const Packed * bins, int64_t c, int64_t s0, int64_t s1, const Row & row, const Snake * pre,
                    const float * bias, float * h) {
     using namespace spectral;
     const int64_t nb = (s1 - s0 + kStep - 1) / kStep, groups = c / 16;
@@ -137,7 +137,7 @@ void spectral_rows(const Packed * bins, int64_t c, int64_t s0, int64_t s1, const
     for (int b = 0; b < kBins; b++) {
         Product q{y + at_rows[b] * c, c, rows[b], &bins[b], zero_bias.data(), bins[b].format == Format::Int8 ? scales + at_rows[b] : nullptr,
                   {{u8 + at_u8[b], 0, 0, rows[b], 0}}, 1};
-        run_rows(q, 0, rows[b], 0, output_tiles(bins[b]), zeros.data(), &zero_scale);
+        products.run_rows(q, 0, rows[b], 0, output_tiles(bins[b]), zeros.data(), &zero_scale);
     }
     for (int64_t j = 0; j < nb; j++) {
         const int64_t outputs = std::min<int64_t>(kStep, s1 - s0 - j * kStep);
@@ -170,7 +170,7 @@ int64_t spectral_channels(const Packed * bins) {
 
 }  // namespace
 
-void spectral_unit(float * x, int64_t t, const ResidualUnit & u) {
+void Products::spectral_unit(float * x, int64_t t, const ResidualUnit & u) const {
     using namespace spectral;
     const Packed & w2 = *u.conv2;
     const int64_t c = spectral_channels(u.spectrum), d = u.dilation;
@@ -205,7 +205,7 @@ void spectral_unit(float * x, int64_t t, const ResidualUnit & u) {
             return x + (s * d + g.p) * c;
         };
         float * h = t_spec_h.get(n * c);
-        spectral_rows(u.spectrum, c, g.s0, g.s1, row, &u.snake1, u.bias1, h);
+        spectral_rows(*this, u.spectrum, c, g.s0, g.s1, row, &u.snake1, u.bias1, h);
         const int64_t rb = row_bytes(w2);
         uint8_t * in = t_spec_u8b.get(n * rb);
         float * scales = t_spec_scales.get(n);
@@ -230,7 +230,7 @@ void spectral_unit(float * x, int64_t t, const ResidualUnit & u) {
     });
 }
 
-void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y) {
+void Products::conv1d_spectral(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y) const {
     using namespace spectral;
     const int64_t c = spectral_channels(bins), d = dilation;
     const Blocks blocks{t, d};
@@ -243,7 +243,7 @@ void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const floa
         const int64_t frames = blocks.frames(p), s1 = std::min(frames, s0 + kGroupBlocks * kStep);
         auto row = [&](int64_t s) -> const float * { return s >= 0 && s < frames ? x + (s * d + p) * c : nullptr; };
         float * h = t_spec_h.get((s1 - s0) * c);
-        spectral_rows(bins, c, s0, s1, row, nullptr, bias, h);
+        spectral_rows(*this, bins, c, s0, s1, row, nullptr, bias, h);
         for (int64_t s = s0; s < s1; s++) std::memcpy(y + (s * d + p) * c, h + (s - s0) * c, (size_t) c * 4);
     });
 }

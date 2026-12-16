@@ -10,6 +10,8 @@ namespace irodori {
 
 #if defined(__x86_64__)
 const Kernels & avx512_kernels();
+const Kernels & avx512_skx_kernels();
+const Kernels & avx512_vnni_kernels();
 #endif
 
 const char * precision_name(Precision p) {
@@ -79,25 +81,45 @@ Fit plain_fit(const Precisions &, std::string & note) {
 }
 
 #if defined(__x86_64__)
-Fit avx512_fit(const Precisions & p, std::string & note) {
+Fit avx512_skx_fit(const Precisions & p, std::string & note) {
     __builtin_cpu_init();
     if (!__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw") || !__builtin_cpu_supports("avx512vl")) {
         note = "the CPU lacks AVX-512F, BW or VL";
         return Fit::LacksSet;
     }
-    const bool bf16 = uses(p, Precision::BF16), int8 = uses(p, Precision::Int8);
-    if (bf16 && !__builtin_cpu_supports("avx512bf16")) {
-        note = "bf16 runs on AVX512_BF16, which this CPU lacks; run f32 or int8";
-        return Fit::LacksPart;
+    note = "AVX-512F, BW and VL";
+    if (uses(p, Precision::BF16)) note += ", bf16 widened for FMA";
+    if (uses(p, Precision::Int8)) note += ", int8 with vpmaddubsw and vpmaddwd";
+    return Fit::Runs;
+}
+
+Fit avx512_vnni_fit(const Precisions & p, std::string & note) {
+    if (avx512_skx_fit({}, note) != Fit::Runs) return Fit::LacksSet;
+    if (!__builtin_cpu_supports("avx512vnni")) {
+        note = "the CPU lacks AVX512_VNNI";
+        return Fit::LacksSet;
     }
-    if (int8 && !__builtin_cpu_supports("avx512vnni")) {
-        note = "int8 runs on AVX512_VNNI, which this CPU lacks; run f32 or bf16";
-        return Fit::LacksPart;
+    note += " and VNNI";
+    if (uses(p, Precision::BF16)) note += ", bf16 widened for FMA";
+    return Fit::Runs;
+}
+
+Fit avx512_fit(const Precisions & p, std::string & note) {
+    if (avx512_skx_fit({}, note) != Fit::Runs) return Fit::LacksSet;
+    if (uses(p, Precision::BF16)) {
+        if (!__builtin_cpu_supports("avx512bf16")) {
+            note = "the CPU lacks AVX512_BF16";
+            return Fit::LacksPart;
+        }
+        note += " and BF16";
     }
-    note = bf16 && int8 ? "the CPU has AVX-512F, BW, VL, BF16 and VNNI"
-         : bf16         ? "the CPU has AVX-512F, BW, VL and BF16"
-         : int8         ? "the CPU has AVX-512F, BW, VL and VNNI"
-                        : "the CPU has AVX-512F, BW and VL";
+    if (uses(p, Precision::Int8)) {
+        if (!__builtin_cpu_supports("avx512vnni")) {
+            note = "the CPU lacks AVX512_VNNI";
+            return Fit::LacksPart;
+        }
+        note += " and VNNI";
+    }
     return Fit::Runs;
 }
 #endif
@@ -108,6 +130,8 @@ const std::vector<KernelSet> & kernel_sets() {
     static const std::vector<KernelSet> sets = {
 #if defined(__x86_64__)
         {"avx512", avx512_fit, avx512_kernels},
+        {"avx512-vnni", avx512_vnni_fit, avx512_vnni_kernels},
+        {"avx512-skx", avx512_skx_fit, avx512_skx_kernels},
 #endif
         {"plain", plain_fit, plain_kernels},
     };
@@ -127,7 +151,7 @@ Kernels select_kernels(const Precisions & p, const char ** why) {
         }
         if (!chosen) throw std::runtime_error(std::string("IRODORI_KERNELS names ") + forced + ", which this build lacks; it has " + names);
         if (chosen->fit(p, note) != Fit::Runs) throw std::runtime_error(std::string("IRODORI_KERNELS=") + forced + ": " + note);
-        message = std::string("IRODORI_KERNELS=") + forced;
+        message = std::string("IRODORI_KERNELS=") + forced + ", " + note;
     } else {
         std::string lacks_set, lacks_part;
         for (const KernelSet & s : kernel_sets()) {

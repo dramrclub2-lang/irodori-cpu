@@ -94,14 +94,14 @@ void source_row_f16(const Source & w, int64_t tap, int64_t o, uint16_t * dst) {
     }
 }
 
-// Convert one source row directly into BF16 values in registers (vcvtneps2bf16 matches bf16_bits, round_row says how).
+// Convert one source row directly into BF16 values in registers.
 void source_row_bf16(const Source & w, int64_t tap, int64_t o, uint16_t * dst, int64_t in2) {
     const int64_t at = (tap * w.out + o) * w.in;
     if (w.type == DType::F32) {
         const float * src = static_cast<const float *>(w.data) + at;
         int64_t i = 0;
         for (; i + 16 <= w.in; i += 16) {
-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i), (__m256i) _mm512_cvtneps_pbh(_mm512_loadu_ps(src + i)));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i), narrow(_mm512_loadu_ps(src + i)));
         }
         for (; i < w.in; i++) dst[i] = bf16_bits(src[i]);
     } else if (w.type == DType::F16) {
@@ -109,7 +109,7 @@ void source_row_bf16(const Source & w, int64_t tap, int64_t o, uint16_t * dst, i
         int64_t i = 0;
         for (; i + 16 <= w.in; i += 16) {
             const __m512 v = _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(h + i)));
-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i), (__m256i) _mm512_cvtneps_pbh(v));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i), narrow(v));
         }
         for (; i < w.in; i++) dst[i] = bf16_bits(f16_to_f32(h[i]));
     } else {
@@ -119,7 +119,7 @@ void source_row_bf16(const Source & w, int64_t tap, int64_t o, uint16_t * dst, i
             for (int64_t i = 0; i < kQ8Block; i += 16) {
                 const __m512 q = _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b[j].q + i))));
                 _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + j * kQ8Block + i),
-                                    (__m256i) _mm512_cvtneps_pbh(_mm512_mul_ps(scale, q)));
+                                    narrow(_mm512_mul_ps(scale, q)));
             }
         }
     }

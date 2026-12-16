@@ -293,6 +293,25 @@ bool check_attention(const Kernels & fast, const Kernels & plain) {
     return ok;
 }
 
+// Equal signs on adjacent full-scale bytes expose saturation in a signed 16-bit pair sum. Include
+// a zero row, both signs, a partial panel and a partial block.
+bool check_extremes(const Kernels & fast, const Kernels & plain) {
+    constexpr int in = 129, out = 53, rows = 35;
+    std::vector<float> x(rows * in), w(out * in), bias(out), got(rows * out), ref(rows * out);
+    for (int i = 0; i < in; i++) {
+        for (int r = 1; r < rows; r++) x[r * in + i] = ((r + i / 4) & 1) ? 127 : -127;
+        for (int o = 0; o < out; o++) w[o * in + i] = ((o + i / 2) & 1) ? 127 : -127;
+    }
+    const Source src{DType::F32, w.data(), in, out, 1};
+    Packed a, b;
+    fast.pack(src, Format::Int8, a);
+    plain.pack(src, Format::Int8, b);
+    fast.conv1d(x.data(), rows, a, bias.data(), 1, got.data());
+    plain.conv1d(x.data(), rows, b, bias.data(), 1, ref.data());
+    std::printf("int8 full-scale pairs %s\n", got == ref ? "ok" : "FAILED");
+    return got == ref;
+}
+
 }  // namespace
 
 int main() {
@@ -339,6 +358,7 @@ int main() {
                     std::printf("attention bf16 not run here: %s\n", bf16_note.c_str());
                 }
             }
+            if (p == Precision::Int8) ok = check_extremes(fast, plain) && ok;
             ok = check_spectral(fast, plain, p) && ok;
             if (p == Precision::F32) {
                 // Compact Format::Q8_0 linear layers: full tiles, tail tiles, out=1 (run_rows_out1), R=1, R=4, R=12, and linear_group.
