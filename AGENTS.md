@@ -988,7 +988,14 @@ the text stage from 0.89 to 0.69 s (RTFx 7.769 to 7.844) for a peak 213 MiB high
 close to the official ones as before (42.4 dB at the lowest on v5-Small-MF, 38.9 on v5-Small); `text=int8` took it to
 0.44 s (RTFx 7.949, peak 886 MiB), but its states fell to 26.1 and 22.0 dB, below `text-check`'s 30, and the CER over
 the 280 takes rose from 162 errors to 183 (1.92 to 2.17%), one take reading 嵐山 as 阿弥陀寺. One scale for each row
-loses to the encoder's few large channels; a scale for each block of 32 inputs (Gemini's proposal) is untried.
+loses to the encoder's few large channels. A scale for each block of 32 inputs (Gemini's proposal, Astra's b489419 on
+a branch, behind `IRODORI_TEXT_Q8=1`) multiplied the Q8_0 file's text and caption layers as int8 by int8 within each
+block, on vpdpbusd for `avx512` and `avx512-vnni` and through the plain kernels on the other sets. text-check held at
+int8 on avx512, avx512-vnni, avx512-skx and avx2 (the lowest state 38.2 dB on v5-Small-MF and 35.0 on v5-Small, where
+42.9 and 38.7), and seeds 1 and 2 on the M5 gave 12 errors where 18. Alternately on the development machine (booted
+2026-12-16 06:59 UTC), 3 rounds, the 20 sentences at int8: the text stage took 0.57 s where 0.77 under the quota (RTFx
+8.225 to 8.366) and 0.40 where 0.62 on 4 threads (11.649 to 11.850). It was not kept for 0.2.0: 1.7% would need a tile
+on every other set, which ran the plain kernels, and a CER over more takes, where the rows' scales had lost.
 
 ### Several syntheses at once (ROADMAP.md 6)
 
