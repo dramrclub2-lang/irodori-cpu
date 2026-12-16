@@ -230,10 +230,8 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
     }
 
     std::vector<float> x = linears_.apply("dit.in_proj.weight", x_in, s);
-    x.resize((size_t) (rows_all * dim_));
-    for (int64_t b = 1; b < nb; b++) std::copy_n(x.begin(), s * dim_, x.begin() + b * s * dim_);
     auto & y = buf_y_, & h = buf_h_, & q = buf_q_, & k = buf_k_, & v = buf_v_, & g = buf_g_, & a = buf_a_, & u = buf_u_;
-    y.resize(x.size());
+    y.resize((size_t) (rows_all * dim_));
     auto apply = [&](const std::string & name, const std::vector<float> & in, std::vector<float> & out) {
         linears_.apply_into(name, in, rows_all, out);
     };
@@ -242,16 +240,18 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
         const Modulation & m = mods[(size_t) i];
         const Prepared::Block & pb = p.blocks[(size_t) i];
         const RmsModulate attn_mod{eps_, m.attn_shift.data(), m.attn_scale.data()};
-        linears_.apply_group(x, rows_all, {{b + "attn_q", &q}, {b + "attn_k", &k}, {b + "attn_v", &v}, {b + "attn_gate", &g}},
+        // The branches part in the first block's attention: up to it they are one latent, whose projections they share.
+        const int64_t rows_in = i == 0 ? s : rows_all;
+        linears_.apply_group(x, rows_in, {{b + "attn_q", &q}, {b + "attn_k", &k}, {b + "attn_v", &v}, {b + "attn_gate", &g}},
                              &attn_mod, &h);
         const float * q_norm = linears_.norm(b + "q_norm").data(), * k_norm = linears_.norm(b + "k_norm").data();
-        k_.qk_norm_rope(q.data(), k.data(), rows_all, s, heads_, half, head_dim, eps_, q_norm, k_norm, rope_.data());
+        k_.qk_norm_rope(q.data(), k.data(), rows_in, s, heads_, half, head_dim, eps_, q_norm, k_norm, rope_.data());
         const bool scaling = i < scale.layers && scale.factor != 1;
         for (int64_t br = 0; br < nb; br++) {
-            const size_t start = (size_t) (br * s * dim_);
+            const size_t start = (size_t) (br * s * dim_), from = i == 0 ? 0 : start;
             KvSegment segs[1 + Prepared::Sections];
             int n_segs = 0;
-            segs[n_segs++] = {k.data() + start, v.data() + start, s, 1.0f};
+            segs[n_segs++] = {k.data() + from, v.data() + from, s, 1.0f};
             int64_t tokens = s;
             for (int section : sections[(size_t) br]) {
                 const int64_t len = p.tokens[section];
@@ -261,9 +261,13 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
             }
             count_macs(2.0 * s * tokens * dim_);
             const auto attention = k_.attention_precision == Precision::BF16 ? k_.attention_bf16 : k_.attention;
-            attention(q.data() + start, s, segs, n_segs, heads_, head_dim, attention_scale, y.data() + start);
+            attention(q.data() + from, s, segs, n_segs, heads_, head_dim, attention_scale, y.data() + start);
+            k_.sigmoid_gate(y.data() + start, g.data() + from, s * dim_);
         }
-        k_.sigmoid_gate(y.data(), g.data(), (int64_t) y.size());
+        if (i == 0) {
+            x.resize((size_t) (rows_all * dim_));
+            for (int64_t br = 1; br < nb; br++) std::copy_n(x.begin(), s * dim_, x.begin() + br * s * dim_);
+        }
         apply(b + "attn_o", y, q);
         k_.add_gated(x.data(), q.data(), m.attn_gate.data(), rows_all, dim_);
 
