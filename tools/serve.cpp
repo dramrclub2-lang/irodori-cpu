@@ -2,6 +2,7 @@
 //
 //   irodori-cpu worker MODEL [--add-voice NAME=FILE]... [--low-memory] [--threads N] [--precision P[,PART=P]...] [request options]
 //   irodori-cpu say MODEL --text TEXT -o OUT.wav [--voice FILE|none] [--low-memory] [--threads N] [--precision P] [request options]
+//   irodori-cpu options MODEL [--json]
 //
 // The worker reads JSON Lines on stdin and answers on stdout as speech.cpp's `speech worker` does for synthesis: a
 // `ready` line, then for each {"type":"synthesize","id","text","voice",...options} its `chunk` lines (base64 of 16-bit
@@ -9,10 +10,12 @@
 // (src/options.cpp lists them); given as flags in kebab-case (--cfg-scale-text 4) they are the default of every
 // request. The voice files are those `speech voice` writes. --precision chooses what the DiT's and the codec's matrix
 // products multiply, f32|bf16|int8, int8 by default, then each part set apart (src/kernels.h's Precisions). MODEL is a .gguf file or a model's name, fetched the first time (tools/models.h).
-// Messages about the run go to stderr.
+// `options` lists the options a request and the command line take, as the worker's `info` gives them. Messages about
+// the run go to stderr.
 
 #include <algorithm>
 #include <charconv>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -47,7 +50,7 @@ std::vector<int16_t> pcm16(const float * samples, size_t n) {
 
 CommandLine parse(int argc, char ** argv) {
     const bool server = std::string(argv[1]) == "serve";
-    if (argc < 3) throw std::runtime_error(server ? "usage: irodori-cpu serve MODEL [MODEL] [options]" : "usage: irodori-cpu worker|say MODEL [options]");
+    if (argc < 3) throw std::runtime_error(server ? "usage: irodori-cpu serve MODEL [MODEL] [options]" : "usage: irodori-cpu worker|say|options MODEL [options]");
     CommandLine o;
     o.model = argv[2];
     int i = 3;
@@ -166,9 +169,11 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
     synth.release_speaker_encoder();
     std::string names;
     for (const auto & [name, voice] : voices) names += (names.empty() ? "" : ",") + json_string(name);
-    say("{\"type\":\"ready\",\"protocol\":4,\"defaults\":" + values_json(defaults) + ",\"model\":{\"name\":" + json_string(model.str("general.name")) +
-        ",\"sample_rate\":" + std::to_string(synth.sample_rate()) + ",\"voices\":[" + names + "],\"low_memory\":" +
-        (synth.low_memory() ? "true" : "false") + "}}");
+    const std::string information = ",\"defaults\":" + values_json(defaults) + ",\"model\":{\"name\":" + json_string(model.str("general.name")) +
+                                    ",\"sample_rate\":" + std::to_string(synth.sample_rate()) + ",\"voices\":[" + names + "],\"low_memory\":" +
+                                    (synth.low_memory() ? "true" : "false") + ",\"precision\":" + json_string(precisions_name(o.precision)) +
+                                    ",\"options\":" + options.json() + "}";
+    say("{\"type\":\"ready\",\"protocol\":4" + information + "}");
     std::random_device device;
     for (std::string line; std::getline(std::cin, line);) {
         if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
@@ -186,9 +191,13 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
             if (!type || !std::holds_alternative<std::string>(*type)) throw RequestError("invalid_argument", "a request needs a type", "type");
             const std::string kind = std::get<std::string>(*type);
             if (kind == "cancel") continue;
+            if (kind == "info") {
+                say("{\"type\":\"end\",\"id\":" + json_string(id) + information + "}");
+                continue;
+            }
             if (kind != "synthesize") {
                 throw RequestError("unsupported",
-                                   kind == "chunk" ? "irodori-cpu does not continue preceding speech" : "this worker answers synthesize alone", "type");
+                                   kind == "chunk" ? "irodori-cpu does not continue preceding speech" : "this worker answers synthesize and info", "type");
             }
             const JsonScalar * text = member("text");
             if (!text || !std::holds_alternative<std::string>(*text)) throw RequestError("invalid_argument", "a synthesis needs a text", "text");
@@ -231,6 +240,60 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
     return 0;
 }
 
+/** The command line's options after the requests', with the precision's parts. */
+std::string command_line_json() {
+    const Precisions run = CommandLine{}.precision;
+    const std::string all = "[\"f32\",\"bf16\",\"int8\"]";
+    const auto part = [&](const char * name, Precision p, const std::string & choices) {
+        return std::string("{\"name\":\"") + name + "\",\"default\":\"" + precision_name(p) + "\",\"choices\":" + choices + "}";
+    };
+    return "[{\"name\":\"threads\",\"type\":\"int\",\"default\":" + std::to_string(threads()) + ",\"minimum\":1}," +
+           "{\"name\":\"precision\",\"type\":\"string\",\"default\":" + json_string(precisions_name(run)) + ",\"choices\":" + all +
+           ",\"parts\":[" + part("dit", run.dit, all) + "," + part("codec", run.codec, all) + "," +
+           part("attention", run.attention, "[\"f32\",\"bf16\"]") + "]}," +
+           "{\"name\":\"low_memory\",\"type\":\"bool\",\"default\":false},{\"name\":\"add_voice\",\"type\":\"string\"}]";
+}
+
+int options_command(const CommandLine & o, const Options & options, const Gguf & model) {
+    bool as_json = false;
+    for (const auto & [name, value] : o.flags) {
+        if (name != "json" || !value.empty()) throw std::runtime_error("options takes MODEL and --json alone, not --" + name);
+        as_json = true;
+    }
+    const std::string name = model.str("general.name");
+    if (as_json) {
+        std::printf("{\"model\":%s,\"options\":%s,\"command_line\":%s}\n", json_string(name).c_str(), options.json().c_str(),
+                    command_line_json().c_str());
+        return 0;
+    }
+    std::printf("%s takes these options in a request, and in worker and say as --name, with - for _:\n", name.c_str());
+    for (const Options::Listed & l : options.list()) {
+        std::string range;
+        if (!l.choices.empty()) {
+            for (size_t i = 0; i < l.choices.size(); i++) range += (i ? ", " : "") + l.choices[i];
+        } else {
+            // The table bounds a positive float by FLT_MIN and an unbounded one by FLT_MAX, which read better as words.
+            const auto is = [](const std::string & bound, float v) { return !bound.empty() && (float) std::strtod(bound.c_str(), nullptr) == v; };
+            const std::string least = is(l.minimum, FLT_MIN) ? "" : is(l.minimum, -FLT_MAX) ? "" : l.minimum;
+            const std::string most = is(l.maximum, FLT_MAX) ? "" : l.maximum;
+            const bool above = l.exclusive_minimum || is(l.minimum, FLT_MIN);
+            if (!least.empty() && !most.empty()) range = least + " to " + most;
+            else if (!most.empty()) range = "up to " + most;
+            else if (above) range = "above " + (least.empty() ? std::string("0") : least);
+            else if (!least.empty()) range = least + " or more";
+        }
+        std::printf("  %-26s %-6s %-14s %s\n", l.name.c_str(), l.type.c_str(), l.default_value.c_str(), range.c_str());
+    }
+    const Precisions run = CommandLine{}.precision;
+    std::printf("and these on the command line:\n"
+                "  --threads N                %d (%s)\n"
+                "  --precision P[,PART=P]...  %s; P is f32, bf16 or int8, a PART dit, codec or attention (f32 or bf16)\n"
+                "  --low-memory               builds each stage when it runs and frees it after\n"
+                "  --add-voice NAME=FILE      a voice file the worker and serve take by NAME\n",
+                threads(), threads_reason().c_str(), precisions_name(run).c_str());
+    return 0;
+}
+
 int say_command(const CommandLine & o, Synthesizer & synth, const Options & options) {
     if (o.text.empty() || o.out.empty()) throw std::runtime_error("say needs --text and -o");
     const bool none = o.voice.empty() || o.voice == "none";
@@ -260,11 +323,16 @@ int serve(int argc, char ** argv) {
         if (o.threads > 0) set_threads(o.threads);
         const char * why = nullptr;
         const Kernels kernels = select_kernels(o.precision, &why);
-        std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
+        if (command != "options") std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
                      threads_reason().c_str(),
                      o.low_memory ? ", low-memory" : "");
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));
+        if (command == "options") {
+            // A low-memory synthesizer packs nothing; the options need only the file's keys.
+            const Synthesizer synth(model, kernels, o.precision, true);
+            return options_command(o, Options(model, synth), model);
+        }
         Synthesizer synth(model, kernels, o.precision, o.low_memory);
         const Options options(model, synth);
         return command == "worker" ? worker(o, synth, options, model) : say_command(o, synth, options);

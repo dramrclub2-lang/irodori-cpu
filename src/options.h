@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "gguf.h"
+#include "duration.h"
 #include "json.h"
 #include "synthesizer.h"
 
@@ -44,6 +45,22 @@ public:
     /** A command-line flag's text as the value of the option `name`, by its type; a number is read whole. */
     JsonScalar parse(const std::string & name, const std::string & text) const;
 
+    /** An option the model takes; a field it lacks is empty. The default and the bounds are JSON values. */
+    struct Listed {
+        std::string name, type, default_value, minimum, maximum;
+        bool exclusive_minimum = false;
+        std::vector<std::string> choices;
+    };
+
+    /** The options this model takes, in speech.cpp's order, with the model's defaults and its ranges. */
+    std::vector<Listed> list() const;
+
+    /**
+     * list() as speech.cpp's model information gives it (src/api/info.cpp): a JSON array of each option's name, type
+     * (string, int, float or bool), default, minimum or exclusive_minimum, maximum and choices.
+     */
+    std::string json() const;
+
 private:
     enum class Type { String, Int, Float, Bool };
     struct Spec {
@@ -56,6 +73,9 @@ private:
 
     const Synthesizer & synth_;
     std::map<std::string, Spec> specs_;
+    std::vector<std::string> order_;
+    Values defaults_;
+    LengthLimits limits_;
 };
 
 /** `defaults` with the guidance's options among `values` set, unchecked. */

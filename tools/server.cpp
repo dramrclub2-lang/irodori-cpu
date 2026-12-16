@@ -122,7 +122,7 @@ private:
         for (const auto & v : m.voices) voices += (voices.empty() ? "" : ",") + json_string(v.first);
         const auto json = "{\"id\":" + json_string(name) + ",\"object\":\"model\",\"created\":" + std::to_string(created_) +
                           ",\"owned_by\":\"irodori-cpu\",\"model\":" + json_string(m.id) + ",\"voices\":[" + voices +
-                          "],\"defaults\":" + values_json(m.defaults) + "}";
+                          "],\"defaults\":" + values_json(m.defaults) + ",\"options\":" + m.options.json() + "}";
         descriptions_.emplace(name, json);
         list_ += (list_.empty() ? "" : ",") + json;
     }

@@ -85,8 +85,9 @@ Muse. Earlier versions of the model are not read.
   (BS.1770 as audiotools measures it) bring a recording to it, and `src/voice-file.*` writes the voice file as ggml's
   GGUF writer does.
 - `tools/`: the command `irodori-cpu`. `main.cpp` dispatches; `serve.cpp` is `worker`, which answers JSON Lines as
-  speech.cpp's `speech worker` does for synthesis, and `say`, which writes a WAV file; `models.cpp` the two models'
-  files, the model folder and `pull`, which runs the system's curl (`process.cpp`) and checks SHA-256 (`sha256.cpp`,
+  speech.cpp's `speech worker` does for synthesis and `info`, `say`, which writes a WAV file, and `options`, which
+  lists what a model takes from src/options.cpp's table as `info` and serve's `/v1/models` do; `models.cpp` the two
+  models' files, the model folder and `pull`, which runs the system's curl (`process.cpp`) and checks SHA-256 (`sha256.cpp`,
   speech.cpp's); `voice.cpp` the voice command; `update.cpp` `update`, which finds the latest release and installs it
   with `release.cpp`: SHA256SUMS's SSH signature (`signature.cpp`, P-256 in `p256.cpp`, `sha512.cpp`) checked against
   the keys of `release-keys.pub`, compiled in through `release-keys.h.in`, then the archive's SHA-256, its binary's

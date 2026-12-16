@@ -110,6 +110,7 @@ Both take a reference's voice, `--voice none` (the model chooses the voice), ins
 | `irodori-cpu say MODEL --text TEXT -o OUT.wav` | speaks a text into a WAVE file |
 | `irodori-cpu worker MODEL` | answers JSON Lines on stdin (as speech.cpp's `speech worker` does) |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | makes a voice file from reference recordings |
+| `irodori-cpu options MODEL [--json]` | lists the options a model takes, with their types, ranges and defaults |
 | `irodori-cpu pull NAME[:TYPE]...` | fetches models and prints their paths |
 | `irodori-cpu update [--check]` | updates to the latest release once its signature holds; `--check` only says whether one is out |
 

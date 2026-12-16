@@ -27,7 +27,7 @@ MODEL には `.gguf` のファイルのパスか、`irodori-tts-v5-mf`、`irodor
 
 ## リクエストのオプション
 
-speech.cpp の Irodori-TTS と同じ名前、同じ範囲です。`worker` ではリクエストの JSON の項目として、`say` と `worker` のコマンドラインでは `--steps 8` のようにハイフンでつないだ名前で渡します。コマンドラインの値は、すべてのリクエストの既定値になります。各項目の意味と既定値は speech.cpp の [Irodori-TTS のページ](https://github.com/nyosegawa/speech.cpp/blob/main/docs/models/irodori-tts.md)にあります。既定値はモデルのファイルに書かれた公式の値を使います。
+speech.cpp の Irodori-TTS と同じ名前、同じ範囲です。`irodori-cpu options MODEL` を実行すると、そのモデルが受け付けるオプションの名前、型、範囲、既定値と、コマンドのオプションを表示します。`--json` を付けると、同じ内容を JSON で書きます。`worker` ではリクエストの JSON の項目として、`say` と `worker` のコマンドラインでは `--steps 8` のようにハイフンでつないだ名前で渡します。コマンドラインの値は、すべてのリクエストの既定値になります。各項目の意味と既定値は speech.cpp の [Irodori-TTS のページ](https://github.com/nyosegawa/speech.cpp/blob/main/docs/models/irodori-tts.md)にあります。既定値はモデルのファイルに書かれた公式の値を使います。
 
 両方のモデルが受け付けるもの:
 

@@ -22,6 +22,30 @@ std::string number(double v) {
     return s;
 }
 
+/** The shortest decimal that reads back as `v`, as speech.cpp's json_number writes it. */
+std::string shortest(double v) {
+    char s[32];
+    if (v == std::floor(v) && std::fabs(v) < 1e15) {
+        std::snprintf(s, sizeof s, "%.0f", v);
+        return s;
+    }
+    for (int digits = 1; digits <= 17; digits++) {
+        std::snprintf(s, sizeof s, "%.*g", digits, v);
+        if (std::strtod(s, nullptr) == v) break;
+    }
+    return s;
+}
+
+/** A float32 as the double of its shortest decimal, so that 0.05f lists as 0.05. */
+double decimal(float v) {
+    char s[32];
+    for (int digits = 1; digits <= 9; digits++) {
+        std::snprintf(s, sizeof s, "%.*g", digits, (double) v);
+        if (std::strtof(s, nullptr) == v) break;
+    }
+    return std::strtod(s, nullptr);
+}
+
 }  // namespace
 
 Options::Options(const Gguf & m, const Synthesizer & synth) : synth_(synth) {
@@ -76,7 +100,75 @@ Options::Options(const Gguf & m, const Synthesizer & synth) : synth_(synth) {
         Spec s = r.spec;
         s.taken = r.taken;
         specs_[r.name] = s;
+        order_.push_back(r.name);
     }
+    limits_ = read_length_limits(m);
+    const TailCut & tail = synth.default_tail();
+    defaults_ = {{"steps", (double) synth.default_steps()}, {"keep_tail", tail.keep}, {"tail_window_size", (double) tail.window},
+                 {"tail_std_threshold", decimal(tail.std_threshold)}, {"tail_mean_threshold", decimal(tail.mean_threshold)},
+                 {"language", std::string("auto")}};
+    if (rf) {
+        const Guidance & g = synth.default_guidance();
+        defaults_.insert({{"cfg_scale_text", decimal(g.text)}, {"cfg_scale_speaker", decimal(g.speaker)},
+                          {"cfg_guidance_mode", std::string(g.mode == GuidanceMode::Alternating ? "alternating" : "independent")},
+                          {"cfg_min_t", g.min_t}, {"cfg_max_t", g.max_t}, {"speaker_uncond_mode", std::string(g.speaker_noise ? "noise" : "mask")},
+                          {"sway_coeff", decimal(g.sway)}, {"speaker_kv_scale", decimal(g.speaker_kv_scale)},
+                          {"speaker_kv_min_t", decimal(g.speaker_kv_min_t)}, {"speaker_kv_max_layers", (double) g.speaker_kv_layers},
+                          {"cfg_scale_instructions", decimal(g.style)}, {"cfg_min_t_instructions", g.style_min_t},
+                          {"cfg_scale_voice_caption", decimal(g.caption)}, {"cfg_min_t_voice_caption", g.caption_min_t},
+                          {"cfg_scale_tag", decimal(g.tag)}, {"cfg_min_t_tag", g.tag_min_t}});
+        if (g.truncation) defaults_["truncation_factor"] = decimal(*g.truncation);
+        if (g.rescale_k) defaults_["rescale_k"] = *g.rescale_k;
+        if (g.rescale_sigma) defaults_["rescale_sigma"] = *g.rescale_sigma;
+    }
+}
+
+std::vector<Options::Listed> Options::list() const {
+    const char * types[] = {"string", "int", "float", "bool"};
+    std::vector<Listed> out;
+    for (const std::string & name : order_) {
+        const Spec & s = specs_.at(name);
+        if (!s.taken) continue;
+        Listed l;
+        l.name = name;
+        l.type = types[(int) s.type];
+        if (const auto d = defaults_.find(name); d != defaults_.end()) {
+            const JsonScalar & v = d->second;
+            l.default_value = std::holds_alternative<double>(v) ? shortest(std::get<double>(v))
+                              : std::holds_alternative<bool>(v) ? (std::get<bool>(v) ? "true" : "false")
+                                                                : json_string(std::get<std::string>(v));
+        }
+        const auto bound = [&](double v) { return s.type == Type::Int ? std::to_string((int64_t) v) : shortest(v); };
+        // The speed and the length are checked against the file's limits where the length is predicted (duration.cpp).
+        const double least = name == "speed" ? limits_.min_speed : name == "seconds" ? limits_.min_seconds : s.minimum;
+        const double most = name == "speed" ? limits_.max_speed : name == "seconds" ? limits_.max_seconds : s.maximum;
+        if (s.type == Type::Int || s.type == Type::Float) {
+            if (std::isfinite(least)) l.minimum = bound(least);
+            if (std::isfinite(most)) l.maximum = bound(most);
+            l.exclusive_minimum = s.exclusive_minimum;
+        }
+        l.choices = s.choices;
+        out.push_back(std::move(l));
+    }
+    return out;
+}
+
+std::string Options::json() const {
+    std::string out = "[";
+    for (const Listed & l : list()) {
+        if (out.size() > 1) out += ",";
+        out += "{\"name\":" + json_string(l.name) + ",\"type\":\"" + l.type + "\"";
+        if (!l.default_value.empty()) out += ",\"default\":" + l.default_value;
+        if (!l.minimum.empty()) out += std::string(l.exclusive_minimum ? ",\"exclusive_minimum\":" : ",\"minimum\":") + l.minimum;
+        if (!l.maximum.empty()) out += ",\"maximum\":" + l.maximum;
+        if (!l.choices.empty()) {
+            out += ",\"choices\":[";
+            for (size_t i = 0; i < l.choices.size(); i++) out += (i ? "," : "") + json_string(l.choices[i]);
+            out += "]";
+        }
+        out += "}";
+    }
+    return out + "]";
 }
 
 bool Options::known(const std::string & name) const { return specs_.count(name) > 0; }

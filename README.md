@@ -110,6 +110,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 | `irodori-cpu say MODEL --text TEXT -o OUT.wav` | テキストを読み上げて WAVE ファイルに書く |
 | `irodori-cpu worker MODEL` | 標準入力の JSON Lines に答える(speech.cpp の `speech worker` と同じ形式) |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | 参照音声から voice file を作る |
+| `irodori-cpu options MODEL [--json]` | モデルが受け付けるオプションの名前、型、範囲、既定値を表示する |
 | `irodori-cpu pull NAME[:TYPE]...` | モデルを取得して、そのパスを表示する |
 | `irodori-cpu update [--check]` | 署名を確かめて最新の版に更新する。`--check` では新しい版があるかだけを表示する |
 
