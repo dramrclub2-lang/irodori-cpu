@@ -41,6 +41,8 @@ add_library(irodori STATIC
     src/audio/opus-energy.cpp
     src/audio/opus-allocation.cpp
     src/audio/opus-pvq.cpp
+    src/audio/pcm.cpp
+    src/audio/flac.cpp
     src/resample.cpp
     src/loudness.cpp
     src/encoder.cpp
@@ -97,6 +99,9 @@ target_link_libraries(text-check PRIVATE irodori)
 
 add_executable(sentences-check tests/sentences-check.cpp)
 target_link_libraries(sentences-check PRIVATE irodori)
+
+add_executable(stream-encode tests/stream-encode.cpp)
+target_link_libraries(stream-encode PRIVATE irodori)
 
 add_executable(voice-check tests/voice-check.cpp)
 target_link_libraries(voice-check PRIVATE irodori)

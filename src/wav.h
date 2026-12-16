@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -16,6 +19,13 @@ struct Wav {
 
 // 16-, 24- or 32-bit integer PCM or 32-bit float; anything else throws.
 Wav read_wav(const std::string & path);
+
+inline int16_t pcm16(float s) {
+    return (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, s)) * 32767.0f);
+}
+
+// UINT32_MAX marks unknown lengths on a non-seekable stream.
+std::string wav_header(int sample_rate, uint32_t bytes);
 
 // Mono 16-bit PCM, clipped to [-1, 1].
 void write_wav(const std::string & path, const std::vector<float> & samples, int sample_rate);

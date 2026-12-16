@@ -38,7 +38,7 @@ constexpr size_t kChunkSamples = 48000;
 
 std::vector<int16_t> pcm16(const float * samples, size_t n) {
     std::vector<int16_t> out(n);
-    for (size_t i = 0; i < n; i++) out[i] = (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, samples[i])) * 32767.0f);
+    for (size_t i = 0; i < n; i++) out[i] = irodori::pcm16(samples[i]);
     return out;
 }
 
