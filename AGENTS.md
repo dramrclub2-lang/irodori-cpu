@@ -136,7 +136,7 @@ Build with `cmake -B build && cmake --build build -j`.
 - At start the CPU is read with cpuid, the kernels are chosen, and the choice is logged. A CPU without the x86 set runs
   the plain kernels, and says so.
 
-### Muse's VM (measured 2026-11-02 to 2026-12-13)
+### Muse's VM (measured 2026-11-02 to 2026-12-16)
 
 - KVM (cloud-hypervisor) with a systemd-nspawn container, Ubuntu 24.04, 4 vCPU, 7.8 GiB, no GPU.
 - The host changes when the VM is replaced: AMD EPYC 9D25 (Zen 5) or Intel Xeon Platinum 8321HC (Cooper Lake,
@@ -286,6 +286,29 @@ Build with `cmake -B build && cmake --build build -j`.
   s, where 0.1.6's had taken about 2.6 s warm. Its first `update`, a few minutes after 0.1.7 was published, said 0.1.6
   was the latest release while github.com's releases/latest already pointed at 0.1.7; run again minutes later, it
   installed 0.1.7, the signature checked.
+- `bench/release-runs.py` of a47a094 by an agent on Muse, 0.1.7 against CI's archive of a47a094 (0.1.8, not yet
+  published), alone, with `attention=bf16` and with `--low-memory` (2026-12-16, AMD EPYC 9D25, booted 09:59:29,
+  `--threads 2 --precision int8`, 142.2 s of speech, 2 rounds, steal under 0.8%, MemAvailable 1,033 MiB at the start
+  and 1,804 at the end, Balloon 5.6 and 4.9 GiB). RTFx of each round, the medians of the synthesis and of a sentence's
+  first audio, and the stages' seconds:
+
+  | Run | RTFx | Synthesis | First audio | Peak memory | Text | Sampling | Codec |
+  |---|---|---|---|---|---|---|---|
+  | 0.1.7 | 2.816, 2.815 | 50.5 s | 2.17 s | 1,384 MiB | 1.97 s | 15.83 s | 32.13 s |
+  | 0.1.8 | 3.461, 3.414 | 41.4 s | 1.04 s | 892 MiB | 1.83 s | 15.70 s | 23.54 s |
+  | 0.1.8, `attention=bf16` | 3.458, 3.439 | 41.3 s | 1.03 s | 892 MiB | 1.92 s | 15.37 s | 23.67 s |
+  | 0.1.8, `--low-memory` | 2.631, 2.609 | 54.3 s | 1.66 s | 430 MiB | 3.65 s | 16.78 s | 26.18 s |
+
+  0.1.8 runs 1.22 times as fast as 0.1.7 there, its codec 1.36 times, as on the development machine (The codec's conv1
+  through DFTs, below), and at 0.44 of that machine's speed under `CPUQuota=150%` (7.733), as 0.1.2 to 0.1.3 did.
+  `attention=bf16` took the sampling from 15.70 to 15.37 s and moved RTFx by less than the rounds' spread, so the
+  skill does not ask for it. `--low-memory` ran at 0.76 of the default's speed (0.80 on the development machine),
+  spending 7.12 s in the DiT's prepare stage, which builds the DiT for each sentence, where the default spends 0.20 s;
+  its audio was the same as the default's in all 20 sentences of both rounds. Transparent huge pages are `madvise` for
+  `enabled` and `defrag`, so the mappings of `src/pages.*` may get them; AnonHugePages was read only after the workers
+  had ended (0 kB), so whether they did was not seen. One short `say` (2.16 s of speech) then took 3.2, 1.3 and 1.5 s
+  at a peak of 801 MiB, and 1.3, 1.4 and 1.5 s at 392 MiB with `--low-memory`, where 0.1.7's had taken 5.56, 1.58 and
+  1.57 s.
 - Not yet confirmed: once the agent ends its turn, a process left running in the background (`nohup ... &`) stops
   within minutes, and the next turn may run on another VM. One `say` ends within the turn; a worker kept for later
   turns may not live to them.
@@ -780,7 +803,8 @@ int8 under the quota RTFx 6.433 to 6.525 (codec 14.77 to 14.57 s) and 5.474 to 5
 2.069 to 2.085 and 1.869 to 1.916. The rounds of each build did not overlap, the peak memory did not move and the audio
 was the same byte for byte. `GLIBC_TUNABLES=glibc.malloc.hugetlb=1`, which asks for huge pages for every allocation
 glibc maps, ran `--low-memory` at 5.665 in 2 rounds, so the DiT's and the text encoder's buffers would gain a little
-more. idunafu's earlier trial (above) had gained 0.4%. Whether Muse's kernel gives huge pages is not known.
+more. idunafu's earlier trial (above) had gained 0.4%. Muse's kernel has transparent huge pages in `madvise` mode
+(Machines, above); whether it gives them to these mappings was not seen.
 
 ### The codec's conv1 through DFTs
 
@@ -860,7 +884,8 @@ take; one take that said 移動がスムーズです for 移動が少なくて�
 Run alternately with the float32 attention (the same code behind a switch), 3 rounds each, the 20 sentences, on the
 development machine (booted 2026-12-15 19:58 UTC, steal 0%): at int8 under `CPUQuota=150%` with 2 threads RTFx 7.752
 to 7.926 (sampling 7.64 to 7.24 s), on 4 threads 11.074 to 11.406 (5.59 to 5.26 s); the peak memory did not move. With
-every part at its default the audio of f32, bf16 and int8 stayed the same byte for byte.
+every part at its default the audio of f32, bf16 and int8 stayed the same byte for byte. On Muse it took the sampling
+from 15.70 to 15.37 s and moved RTFx by less than the rounds' spread (Machines, above).
 
 A `text` part for the text and caption encoders, their products packed at the part's precision instead of a Q8_0
 file's blocks multiplied in float32, was tried on the same boot and not kept. At int8 under the quota: `text=bf16` took
@@ -875,11 +900,12 @@ loses to the encoder's few large channels; a scale for each block of 32 inputs (
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
 - bf16's products ran at 43 to 66% of vdpbf16ps's peak (above), before the changes of idunafu; not measured again.
 - On mf-long the predicted length is 611 frames where the official code gives 610.
-- On Muse the codec took 61 to 64% of a long text's time with 0.1.2 (above), and Muse runs at 0.42 to 0.45 of the
-  development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and reads memory at about 0.4 of that
-  machine's core (the probe above), so a gain there carries over. 0.1.7 ran 1.20 times as fast as 0.1.5 there (above),
-  as on the development machine. Its products run near vpdpbusd's peak, so what is left is less work: fewer steps, or a
-  smaller codec; the codec's conv1 through DFTs (above) is a first step, not yet measured on Muse.
+- On Muse the codec took 61 to 64% of a long text's time with 0.1.2 and 57% with 0.1.8, the sampling 38% (above), and
+  Muse runs at 0.42 to 0.45 of the development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and
+  reads memory at about 0.4 of that machine's core (the probe above), so a gain there carries over. 0.1.7 ran 1.20
+  times as fast as 0.1.5 there and 0.1.8 1.22 times as fast as 0.1.7 (above), as on the development machine. The
+  products run near vpdpbusd's peak, so what is left is less work: fewer steps, or a smaller codec, of which the
+  codec's conv1 through DFTs (above) was a first step.
 - On Muse a load from disk takes the bytes it packs (about 1.04 GB) over the disk's speed: about 6 s in its burst and
   13 to 21 s at its 55 MB/s after it, and the balloon leaves no room to keep the file cached; fewer bytes are what
   would make it faster. The embedding rows are read alone since 14339e6, not yet measured on Muse. Why one `say` of
