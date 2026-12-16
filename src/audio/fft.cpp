@@ -77,7 +77,7 @@ void Fft::real_spectrum(const float * x, float * mag, float * phase) const {
     forward(re, im);
     const size_t bins = n_ / 2 + 1;
     for (size_t k = 0; k < bins; k++) {
-        if (mag) mag[k] = std::hypot(re[k], im[k]);
+        if (mag) mag[k] = magnitude(re[k], im[k]);
         if (phase) phase[k] = std::atan2(im[k], re[k]);
     }
 }

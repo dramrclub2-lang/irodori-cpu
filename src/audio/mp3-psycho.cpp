@@ -155,7 +155,7 @@ PsychoResult PsychoModel::analyze(const float * pcm_window) {
             const float dr = mag[k] * std::cos(phase[k]) - r_pred * std::cos(p_pred);
             const float di = mag[k] * std::sin(phase[k]) - r_pred * std::sin(p_pred);
             const float denom = mag[k] + std::fabs(r_pred);
-            unpred[k] = denom > 1e-12f ? std::min(1.0f, std::hypot(dr, di) / denom) : 0.0f;
+            unpred[k] = denom > 1e-12f ? std::min(1.0f, magnitude(dr, di) / denom) : 0.0f;
         }
     }
     const int next_slot = prev2;

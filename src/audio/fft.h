@@ -1,9 +1,16 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
 namespace irodori::audio {
+
+/**
+ * |re + i im|, as glibc's hypotf computes it, in double precision. hypotf itself got a new symbol version in glibc 2.35
+ * on aarch64, which the Linux arm64 release, built for glibc 2.34, must not need.
+ */
+inline float magnitude(float re, float im) { return (float) std::sqrt((double) re * re + (double) im * im); }
 
 // Power-of-two forward complex FFT (sign -1 in exponent, unnormalized).
 class Fft {
