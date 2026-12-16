@@ -111,3 +111,6 @@ target_link_libraries(signature-check PRIVATE irodori-release)
 
 add_executable(update-check tests/update-check.cpp)
 target_link_libraries(update-check PRIVATE irodori-release)
+
+add_executable(opus-check tests/opus-check.cpp)
+target_link_libraries(opus-check PRIVATE irodori)
