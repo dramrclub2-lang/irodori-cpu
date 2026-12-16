@@ -22,7 +22,15 @@ SpeechOutput::Encoder SpeechOutput::select(const std::string & format) {
         type_ = "audio/ogg";
         return audio::OpusEncoder(rate_);
     }
-    throw RequestError("unsupported", "response_format takes wav, pcm, flac or opus", "response_format");
+    if (format == "mp3") {
+        type_ = "audio/mpeg";
+        return audio::Mp3Encoder(rate_);
+    }
+    if (format == "aac") {
+        type_ = "audio/aac";
+        return audio::AacEncoder(rate_);
+    }
+    throw RequestError("unsupported", "response_format takes mp3, opus, aac, flac, wav or pcm", "response_format");
 }
 
 void SpeechOutput::write(const float * samples, size_t n) {

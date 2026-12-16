@@ -109,6 +109,7 @@ Both take a reference's voice, `--voice none` (the model chooses the voice), ins
 |---|---|
 | `irodori-cpu say MODEL --text TEXT -o OUT.wav` | speaks a text into a WAVE file |
 | `irodori-cpu worker MODEL` | answers JSON Lines on stdin (as speech.cpp's `speech worker` does) |
+| `irodori-cpu serve MODEL [MODEL]` | serves OpenAI's speech API (`/v1/audio/speech`) over HTTP |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | makes a voice file from reference recordings |
 | `irodori-cpu options MODEL [--json]` | lists the options a model takes, with their types, ranges and defaults |
 | `irodori-cpu pull NAME[:TYPE]...` | fetches models and prints their paths |
@@ -137,6 +138,7 @@ speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v
 
 - [docs/options.md](docs/options.md): the commands' and the requests' options, and how to choose a precision
 - [docs/worker.md](docs/worker.md): the worker's protocol
+- [docs/serve.md](docs/serve.md): using it as OpenAI's speech API
 - [docs/accuracy.md](docs/accuracy.md): the checks against the official implementation, and how speed is measured
 - [AGENTS.md](AGENTS.md): the design and the measurements, for developers
 

@@ -5,6 +5,7 @@ import contextlib
 import http.client
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -164,6 +165,17 @@ def pcm(wav):
         return w.readframes(w.getnframes())
 
 
+def lossy_snr(data, raw, delay):
+    """The SNR in dB of a lossy format decoded by ffmpeg against the 16-bit samples raw, its decoder's delay removed."""
+    decoded = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", "-", "-f", "s16le", "-ar", "48000", "-"], input=data)
+    a = memoryview(raw).cast("h")
+    b = memoryview(decoded).cast("h")[delay:]
+    assert len(b) >= len(a), "the decoded audio is shorter than the speech"
+    signal = sum(x * x for x in a)
+    noise = sum((x - y) * (x - y) for x, y in zip(a, b))
+    return 10 * math.log10(signal / max(noise, 1))
+
+
 def event(response):
     line = response.readline()
     assert line.startswith(b"data: ") and response.readline() == b"\n"
@@ -195,6 +207,12 @@ def audio(port, reference):
         flac = success(get(response_format="flac"), "audio/flac")
         decoded = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", "-", "-f", "s16le", "-"], input=flac)
         assert decoded == raw
+        # OpenAI's default is mp3. The delays are ffmpeg's decoders' (Layer III 1057, AAC-LC 1024; Ogg Opus skips its own).
+        for values, kind, delay in (({}, "audio/mpeg", 1057), ({"response_format": "aac"}, "audio/aac", 1024),
+                                    ({"response_format": "opus"}, "audio/ogg", 0)):
+            snr = lossy_snr(success(get(**values), kind), raw, delay)
+            assert snr >= 20, f"{kind} decodes at {snr:.1f} dB from the speech"
+            print(f"{kind} {snr:.1f} dB")
         response = get(response_format="pcm")
         assert response.getheader("Transfer-Encoding") == "chunked"
         down = success(response, "audio/pcm")

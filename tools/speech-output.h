@@ -4,7 +4,9 @@
 #include <memory>
 #include <variant>
 
+#include "audio/aac.h"
 #include "audio/flac.h"
+#include "audio/mp3.h"
 #include "audio/opus.h"
 #include "audio/pcm.h"
 #include "http.h"
@@ -18,7 +20,7 @@ public:
     void finish();
 
 private:
-    using Encoder = std::variant<PcmEncoder, FlacEncoder, audio::OpusEncoder>;
+    using Encoder = std::variant<PcmEncoder, FlacEncoder, audio::OpusEncoder, audio::Mp3Encoder, audio::AacEncoder>;
     Encoder select(const std::string & format);
     void send(std::string & bytes);
 
@@ -31,7 +33,11 @@ private:
     bool started_ = false;
     uint64_t samples_ = 0;
     std::string buffered_;
-    std::unique_ptr<FILE, decltype(&std::fclose)> file_{nullptr, std::fclose};
+    // A deleter of its own: GCC warns that decltype(&std::fclose) drops fclose's attributes.
+    struct Close {
+        void operator()(FILE * f) const { std::fclose(f); }
+    };
+    std::unique_ptr<FILE, Close> file_;
 };
 
 }  // namespace irodori

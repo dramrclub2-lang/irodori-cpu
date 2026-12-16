@@ -8,13 +8,13 @@
 irodori-cpu serve irodori-tts-v5-mf
 ```
 
-起動したら、別のターミナルから文章を送ります。次の例では、声をモデルに任せて、音声を `hello.wav` に保存します。
+起動したら、別のターミナルから文章を送ります。次の例では、声をモデルに任せて、音声を `hello.mp3` に保存します。
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8080/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"input":"こんにちは。","voice":"none","response_format":"wav"}' \
-  -o hello.wav
+  -d '{"input":"こんにちは。","voice":"none"}' \
+  -o hello.mp3
 ```
 
 サーバーを止めるには、起動したターミナルで Ctrl+C を押します。
@@ -62,12 +62,14 @@ irodori-cpu serve irodori-tts-v5-mf irodori-tts-v5 --model-alias tts-1=irodori-t
 
 | `response_format` | 受け取る音声 |
 |---|---|
-| `wav`（既定） | 48 kHz の WAVE ファイルを、全体ができてから返します。 |
+| `mp3`(既定) | 48 kHz の音声を 128 kbps の MP3 にして、最初の文の音声ができたところから順に返します。 |
+| `aac` | 48 kHz の音声を 96 kbps 前後の AAC-LC にして、ADTS で順に返します。無音の部分は小さくなります。 |
+| `wav` | 48 kHz の WAVE ファイルを、全体ができてから返します。 |
 | `pcm` | ヘッダーのない 24 kHz の PCM を、最初の文の音声ができたところから順に返します。`"sample_rate":48000` を加えると 48 kHz になります。 |
 | `flac` | 48 kHz の音声を可逆圧縮し、順に返します。 |
 | `opus` | 48 kHz の音声を 64 kbps の Opus にして Ogg に入れ、順に返します。 |
 
-どれもモノラルで、`wav`、`pcm`、`flac` は16ビットです。`pcm` は符号付きのリトルエンディアンです。応答の `X-Sample-Rate` でサンプリングレート、`X-Speech-Seed` で使った乱数の種が分かります。`mp3` と `aac` を指定すると `unsupported` を返します。
+どれもモノラルで、`wav`、`pcm`、`flac` は16ビットです。`pcm` は符号付きのリトルエンディアンです。応答の `X-Sample-Rate` でサンプリングレート、`X-Speech-Seed` で使った乱数の種が分かります。エンコーダーはどれも irodori-cpu の中に書いたもので、ほかのライブラリーは使いません。
 
 ### SSE で少しずつ受け取る
 

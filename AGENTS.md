@@ -96,19 +96,23 @@ Muse. Earlier versions of the model are not read.
 - `serve` (ROADMAP.md 8): `tools/server.*` the OpenAI speech API on `tools/http.*`, its own HTTP/1.1 on POSIX
   sockets, and `tools/speech-output.*` the answer in each `response_format`; `src/sentences.*` splits a text into the
   sentences synthesized one by one; `src/audio/` the encoders written here: PCM at 24 kHz through a half-band FIR,
-  FLAC, and Opus in CELT mode in Ogg (`opus-*.cpp`: the range coder, the MDCT, the band energies, the allocation as
-  the decoder computes it, PVQ).
+  FLAC, Opus in CELT mode in Ogg (`opus-*.cpp`: the range coder, the MDCT, the band energies, the allocation as
+  the decoder computes it, PVQ), MPEG-1 Layer III at a constant bitrate (`mp3-*.cpp`: the hybrid filterbank, a
+  psychoacoustic model, the quantization loops, the Huffman tables and the bit reservoir) and AAC-LC in ADTS
+  (`aac-*.cpp`: the MDCT with window switching, TNS, the quantizer and the sections), on `fft.*` and `bitwriter.h`.
 - `install.sh`: speech.cpp's installer for this program: a release from github.com into
   `~/.local/share/irodori-cpu/<version>/`, linked from `~/.local/bin`, its signature checked with ssh-keygen where the
   system has it, against `release_keys`, the lines of `tools/release-keys.pub`.
-- `.github/workflows/build.yml`: every push builds the Linux x64 archive on ubuntu-22.04 with its GCC 11 (libstdc++ and
-  libgcc linked in, glibc 2.34 or later; built with GCC 13 from the Ubuntu toolchain PPA, the binary needed glibc 2.35
-  (2026-12-15), so the release skill times the draft's own binary instead), runs `kernels-check`, `signature-check` and
-  `update-check`, and checks what the binary needs and that install.sh's keys are `tools/release-keys.pub`'s; a tag
-  `v<version>` that matches CMakeLists.txt's version attests the archive and makes it and SHA256SUMS a draft release,
-  which the maintainer signs and publishes (`release` skill).
+- `.github/workflows/build.yml`: every push builds the Linux x64 and arm64 archives on ubuntu-22.04 and
+  ubuntu-22.04-arm with their GCC 11 (libstdc++ and libgcc linked in, glibc 2.34 or later; built with GCC 13 from the
+  Ubuntu toolchain PPA, the binary needed glibc 2.35 (2026-12-15), so the release skill times the draft's own binary
+  instead) and the macOS arm64 archive on macos-15 for macOS 11 and later, runs `kernels-check`, `signature-check` and
+  `update-check` on each, and checks what each binary needs and that install.sh's keys are
+  `tools/release-keys.pub`'s; a tag `v<version>` that matches CMakeLists.txt's version attests the archives and makes
+  them and one SHA256SUMS a draft release, which the maintainer signs and publishes (`release` skill). install.sh and
+  `update` take the archive of the system they run on; the releases before 0.2.0 have Linux x64's alone.
 - `README.md` (Japanese, the default) and `README.en.md` (English) say the same; `docs/` (Japanese) holds what the
-  README points to: `options.md`, `worker.md` and `accuracy.md`.
+  README points to: `options.md`, `worker.md`, `serve.md` and `accuracy.md`.
 - `tests/`: checks against the official implementation, on the dumps that speech.cpp's
   `reference/irodori-tts-v5/dump.py` writes (each stage's input and output, the request's options in `meta.json`) and
   the cases of its `text_cases.py`: `codec-check`, `dit-check`, `text-check`, `voice-check`, `synthesis-check` and
@@ -120,7 +124,8 @@ Muse. Earlier versions of the model are not read.
   `tests/make-signature-data.py` writes: Wycheproof's P-256 vectors, OpenSSL's verdicts, SHA-512 digests, SSH
   signatures of throwaway keys and fake releases. `serve-check.py` sends serve valid and broken requests,
   `stream-check.py` (on `stream-encode`) checks FLAC lossless and the 24 kHz PCM, `opus-check` decodes Opus with ffmpeg
-  and measures its SNR, and `sentences-check` the sentence boundaries.
+  and measures its SNR, `audio-check` does so for MP3 and AAC (with lame and Apple's decoder where present), and
+  `sentences-check` the sentence boundaries.
 - `tools/gguf-dump`: a GGUF file's keys and tensors.
 - `skills/`: the agent skills; `.claude/skills` and `.agents/skills` link to it.
 - `bench/`: measurements: `speechcpp-baseline.sh` (speech.cpp's worker on v5-Small-MF), `small-runs.sh` (v5-Small

@@ -109,6 +109,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 |---|---|
 | `irodori-cpu say MODEL --text TEXT -o OUT.wav` | テキストを読み上げて WAVE ファイルに書く |
 | `irodori-cpu worker MODEL` | 標準入力の JSON Lines に答える(speech.cpp の `speech worker` と同じ形式) |
+| `irodori-cpu serve MODEL [MODEL]` | OpenAI の音声合成 API(`/v1/audio/speech`)を HTTP で受け付ける |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | 参照音声から voice file を作る |
 | `irodori-cpu options MODEL [--json]` | モデルが受け付けるオプションの名前、型、範囲、既定値を表示する |
 | `irodori-cpu pull NAME[:TYPE]...` | モデルを取得して、そのパスを表示する |
@@ -137,6 +138,7 @@ GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませ�
 
 - [docs/options.md](docs/options.md):コマンドとリクエストのオプション、精度の選び方
 - [docs/worker.md](docs/worker.md):worker のプロトコル
+- [docs/serve.md](docs/serve.md):OpenAI の音声合成 API として使う方法
 - [docs/accuracy.md](docs/accuracy.md):公式の実装との照合と、速度の測り方
 - [AGENTS.md](AGENTS.md):開発者向けの設計と測定の記録(英語)
 

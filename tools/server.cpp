@@ -189,7 +189,7 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
     const auto input = take(fields, "input", "");
     if (input.empty()) throw RequestError("invalid_argument", "A speech request needs input", "input");
     if (decode_utf8(input).size() > 4096) throw RequestError("out_of_range", "input takes at most 4096 characters", "input");
-    const auto format = take(fields, "response_format", "wav");
+    const auto format = take(fields, "response_format", "mp3");
     const auto stream = take(fields, "stream_format", "audio");
     if (stream != "audio" && stream != "sse") throw RequestError("invalid_argument", "stream_format takes audio or sse", "stream_format");
     int rate = format == "pcm" ? 24000 : 48000;
