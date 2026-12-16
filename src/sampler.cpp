@@ -17,11 +17,16 @@ namespace {
  * torch.linspace() on the CPU in float32: the first half from the start, the second from the end. (Its vectorized path
  * can round the last bit of a few points differently; dit_t in the dumps shows the times the official run used.)
  */
-std::vector<float> linspace(float start, float end, int64_t n) {
-    std::vector<float> out((size_t) n);
-    const float step = (end - start) / (float) (n - 1);
-    for (int64_t i = 0; i < n; i++) out[(size_t) i] = i < n / 2 ? start + step * (float) i : end - step * (float) (n - i - 1);
-    return out;
+float sampler_time(bool meanflow, int steps, float sway, int i) {
+    const float start = meanflow ? 1.0f : 0.0f, end = 1.0f - start;
+    const float step = (end - start) / (float) steps;
+    float u = i < ((int64_t) steps + 1) / 2 ? start + step * (float) i : end - step * (float) (steps - i);
+    if (meanflow) return u;
+    // Sway Sampling (F5-TTS) bends the linear schedule. RF starts just short of pure noise.
+    const float half_pi = (float) 1.5707963267948966;
+    const float bend = std::cos(half_pi * u) + u - 1.0f;
+    u = std::min(1.0f, std::max(0.0f, u + sway * bend));
+    return (1.0f - u) * 0.999f;
 }
 
 std::string number(double v) {
@@ -74,16 +79,8 @@ SamplerConfig read_sampler_config(const Gguf & m) {
 }
 
 std::vector<float> sampler_schedule(bool meanflow, int steps, float sway) {
-    if (meanflow) return linspace(1.0f, 0.0f, (int64_t) steps + 1);
-    // Sway Sampling (F5-TTS) as the runtime bends the linear schedule, in float32; RF then starts just short of pure noise.
-    std::vector<float> t = linspace(0.0f, 1.0f, (int64_t) steps + 1);
-    // Python's 0.5 * math.pi, which torch rounds to float32 to multiply a float32 tensor.
-    const float half_pi = (float) 1.5707963267948966;
-    for (float & u : t) {
-        const float bend = std::cos(half_pi * u) + u - 1.0f;
-        u = std::min(1.0f, std::max(0.0f, u + sway * bend));
-        u = (1.0f - u) * 0.999f;
-    }
+    std::vector<float> t((size_t) steps + 1);
+    for (size_t i = 0; i < t.size(); i++) t[i] = sampler_time(meanflow, steps, sway, (int) i);
     return t;
 }
 
@@ -179,14 +176,17 @@ Guidance Sampler::check(const SamplerConfig & cfg, const Guidance & g, int steps
                            "0; leave it out or give a cfg_scale_speaker",
                            "speaker_uncond_mode");
     }
-    const std::vector<float> t = sampler_schedule(cfg.meanflow, steps, g.sway);
-    for (size_t i = 0; i + 1 < t.size(); i++) {
-        if (!(t[i] > t[i + 1])) {
+    // A client can ask for INT_MAX steps. Check and run them without allocating a schedule of that length.
+    float t = sampler_time(cfg.meanflow, steps, g.sway, 0);
+    for (int i = 0; i < steps; i++) {
+        const float next = sampler_time(cfg.meanflow, steps, g.sway, i + 1);
+        if (!(t > next)) {
             throw RequestError("out_of_range",
                                "a sway_coeff of " + number(g.sway) + " leaves steps " + std::to_string(i) + " and " + std::to_string(i + 1) + " of " +
                                    std::to_string(steps) + " at the same time; give a coefficient nearer to 0",
                                "sway_coeff");
         }
+        t = next;
     }
     return run;
 }
@@ -256,19 +256,27 @@ std::vector<Branch> Sampler::branches(int step, float t, const Guidance & g, boo
     return out;
 }
 
-SpeakerScale Sampler::speaker_scale(const Guidance & g, const std::vector<float> & times, int step) const {
+static SpeakerScale scale_at(const Guidance & g, float first, float t) {
     // The runtime scales the keys and values once and restores them after the step from which the time falls below
     // speaker_kv_min_t: a step is scaled when it starts at or above it, and every step when the first starts below it.
-    if (g.speaker_kv_scale == 1 || !(times[(size_t) step] >= g.speaker_kv_min_t || times[0] < g.speaker_kv_min_t)) return {};
+    if (g.speaker_kv_scale == 1 || !(t >= g.speaker_kv_min_t || first < g.speaker_kv_min_t)) return {};
     return {g.speaker_kv_scale, g.speaker_kv_layers};
+}
+
+SpeakerScale Sampler::speaker_scale(const Guidance & g, const std::vector<float> & times, int step) const {
+    return scale_at(g, times[0], times[(size_t) step]);
 }
 
 std::vector<float> Sampler::velocity(const Dit::Prepared & p, const std::vector<float> & x, int64_t frames, const std::vector<float> & times,
                                      int step, const Guidance & g, bool tags, std::vector<float> * out) {
-    const float t = times[(size_t) step], t_next = times[(size_t) step + 1];
+    return velocity_at(p, x, frames, times[0], times[(size_t) step], times[(size_t) step + 1], step, g, tags, out);
+}
+
+std::vector<float> Sampler::velocity_at(const Dit::Prepared & p, const std::vector<float> & x, int64_t frames, float first, float t, float t_next,
+                                        int step, const Guidance & g, bool tags, std::vector<float> * out) {
     std::vector<float> scales;
     const std::vector<Branch> b = branches(step, t, g, tags, &scales);
-    std::vector<float> v = dit_.velocity(x, frames, t, t - t_next, p, b, speaker_scale(g, times, step));
+    std::vector<float> v = dit_.velocity(x, frames, t, t - t_next, p, b, scale_at(g, first, t));
     if (out) *out = v;
     const size_t n = x.size();
     if (b.size() > 1) {
@@ -292,15 +300,18 @@ std::vector<float> Sampler::velocity(const Dit::Prepared & p, const std::vector<
 
 std::vector<float> Sampler::sample(const Dit::Prepared & p, std::vector<float> x, int64_t frames, int steps, const Guidance & g, bool tags,
                                    const std::function<bool()> & cancelled) {
-    const std::vector<float> times = schedule(steps, g.sway);
+    const float first = sampler_time(dit_.meanflow(), steps, g.sway, 0);
+    float t = first;
     if (g.truncation) {
         for (float & v : x) v = v * *g.truncation;
     }
     for (int i = 0; i < steps; i++) {
         if (cancelled && cancelled()) return {};
-        const std::vector<float> v = velocity(p, x, frames, times, i, g, tags);
-        const float dt = times[(size_t) i + 1] - times[(size_t) i];
+        const float next = sampler_time(dit_.meanflow(), steps, g.sway, i + 1);
+        const std::vector<float> v = velocity_at(p, x, frames, first, t, next, i, g, tags, nullptr);
+        const float dt = next - t;
         for (size_t j = 0; j < x.size(); j++) x[j] = x[j] + v[j] * dt;
+        t = next;
     }
     return x;
 }

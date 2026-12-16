@@ -101,6 +101,8 @@ public:
 
 private:
     static float tag_coefficient(const Guidance & g, float t);
+    std::vector<float> velocity_at(const Dit::Prepared & p, const std::vector<float> & x, int64_t frames, float first, float t, float t_next,
+                                   int step, const Guidance & g, bool tags, std::vector<float> * out);
 
     Dit & dit_;
     SamplerConfig config_;
