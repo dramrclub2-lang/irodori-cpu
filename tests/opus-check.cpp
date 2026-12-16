@@ -1,4 +1,5 @@
-// usage: opus-check <speech.wav>...    Set FFMPEG to use a particular ffmpeg executable.
+// usage: opus-check <speech.wav>...    Set FFMPEG to use a particular ffmpeg executable. Decodes every stream with
+// ffmpeg's own decoder, and with libopus where ffmpeg has it.
 
 #include "audio/opus.h"
 #include "resample.h"
@@ -64,7 +65,7 @@ uint32_t crc(std::string_view page) {
     return value;
 }
 
-void verify(std::string_view data, size_t samples, int bitrate) {
+void verify(std::string_view data, size_t samples) {
     uint64_t serial = 0, skip = 0, frames = 0;
     size_t sequence = 0;
     while (!data.empty()) {
@@ -88,8 +89,10 @@ void verify(std::string_view data, size_t samples, int bitrate) {
             } else if (sequence == 1) {
                 check(packet.substr(0, 8) == "OpusTags" && length >= 16 + little(packet, 8, 4), "bad comment header");
             } else {
-                check(length && uint8_t(packet[0]) == 0xf8, "expected one mono fullband 20 ms frame");
-                check(length == (bitrate * 5 + frames % 2) / 2, "wrong packet size");
+                // One mono fullband 20 ms CELT frame.
+                check(length > 1 && length <= 1276, "wrong packet size");
+                const int toc = uint8_t(packet[0]);
+                check(toc == 0xf8, "not a fullband CELT frame");
                 ++frames;
             }
             pos += length;
@@ -107,7 +110,9 @@ void verify(std::string_view data, size_t samples, int bitrate) {
     check(frames > 0, "no audio packets");
 }
 
-void complete_pages(std::string_view output) {
+// Returns the samples the pages reach.
+uint64_t complete_pages(std::string_view output) {
+    uint64_t granule = 0;
     while (!output.empty()) {
         check(output.size() >= 27 && output.substr(0, 4) == "OggS", "write split a page header");
         const size_t segments = uint8_t(output[26]);
@@ -115,39 +120,39 @@ void complete_pages(std::string_view output) {
         check(size <= output.size(), "write split the segment table");
         for (size_t i = 0; i < segments; ++i) size += uint8_t(output[27 + i]);
         check(size <= output.size(), "write split a page body");
+        granule = little(output, 6, 8);
         output.remove_prefix(size);
     }
+    return granule;
 }
 
 std::string encode(const Samples & input, int bitrate, size_t chunk, bool streaming = false) {
     irodori::audio::OpusEncoder encoder(48000, bitrate);
     std::string output;
+    uint64_t reached = 0;
     for (size_t i = 0; i < input.size(); i += chunk) {
         const size_t start = output.size();
         encoder.write(input.data() + i, std::min(chunk, input.size() - i), output);
-        if (streaming && start != output.size()) complete_pages(std::string_view(output).substr(start));
+        if (!streaming) continue;
+        if (start != output.size()) reached = complete_pages(std::string_view(output).substr(start));
+        check(reached + 48000 > i, "the stream falls a second behind its input");
     }
-    if (streaming && input.size() >= 9600) check(!output.empty(), "no pages during synthesis");
     encoder.finish(output);
     return output;
 }
 
-Samples decode(const Scratch & scratch, const std::string & stream, size_t samples) {
-    const auto file = scratch.dir / "audio.opus", pcm = scratch.dir / "decoded.raw", errors = scratch.dir / "errors";
-    {
-        std::ofstream out(file, std::ios::binary);
-        out << stream;
-        out.close();
-        check(bool(out), "cannot write Opus file");
-    }
+// Returns ffmpeg's messages, and its exit status in failed.
+std::string run_ffmpeg(const Scratch & scratch, const fs::path & in, const fs::path & out, const char * decoder,
+                       const char * messages, bool & failed) {
+    const auto errors = scratch.dir / "errors";
     const char * program = std::getenv("FFMPEG");
     if (!program) program = "ffmpeg";
     const pid_t child = fork();
     check(child >= 0, "fork failed");
     if (!child) {
         if (!std::freopen(errors.c_str(), "w", stderr)) _exit(126);
-        execlp(program, program, "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode", "-y",
-               "-c:a", "opus", "-i", file.c_str(), "-f", "f32le", pcm.c_str(), (char *) nullptr);
+        execlp(program, program, "-nostdin", "-v", messages, "-xerror", "-err_detect", "explode", "-y",
+               "-c:a", decoder, "-i", in.c_str(), "-f", "f32le", out.c_str(), (char *) nullptr);
         _exit(127);
     }
     int status;
@@ -155,11 +160,33 @@ Samples decode(const Scratch & scratch, const std::string & stream, size_t sampl
     do {
         pid = waitpid(child, &status, 0);
     } while (pid < 0 && errno == EINTR);
+    failed = pid != child || !WIFEXITED(status) || WEXITSTATUS(status);
     std::ifstream log(errors);
-    const std::string message((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-    check(pid == child && WIFEXITED(status) && !WEXITSTATUS(status) && message.empty(), "ffmpeg failed: " + message);
-    // The Ogg demuxer applies pre-skip and end trim. Searching for a better lag would hide timing errors.
-    check(fs::file_size(pcm) == samples * sizeof(float), "decoded sample count differs from input");
+    return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+}
+
+Samples decode(const Scratch & scratch, const std::string & stream, size_t samples) {
+    const auto file = scratch.dir / "audio.opus", pcm = scratch.dir / "decoded.raw";
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << stream;
+        out.close();
+        check(bool(out), "cannot write Opus file");
+    }
+    static bool libopus = true;
+    for (const char * decoder : {"libopus", "opus"}) {
+        if (decoder[0] == 'l' && !libopus) continue;
+        bool failed;  // ffmpeg warns of any output without samples.
+        const auto message = run_ffmpeg(scratch, file, pcm, decoder, samples ? "warning" : "error", failed);
+        if (failed && message.find("Unknown decoder") != std::string::npos) {
+            std::puts("this ffmpeg has no libopus: decoding with its own decoder only");
+            libopus = false;
+            continue;
+        }
+        check(!failed && message.empty(), std::string("ffmpeg's ") + decoder + " failed: " + message);
+        // The Ogg demuxer applies pre-skip and end trim. Searching for a better lag would hide timing errors.
+        check(fs::file_size(pcm) == samples * sizeof(float), "decoded sample count differs from input");
+    }
     Samples result(samples);
     std::ifstream in(pcm, std::ios::binary);
     if (samples) in.read(reinterpret_cast<char *>(result.data()), samples * sizeof(float));
@@ -219,20 +246,19 @@ struct Rate {
     Score speech, sweep, clicks;
 };
 
-// On five speech.cpp samples (Apple M5, 2026-12-16) the minima were 19.85/18.82, 27.05/26.51
-// and 32.48/31.71 dB. Leave about 3 dB for different voices and quantization decisions.
-// The sweep reached 28/34 to 41/43 dB. An impulse loses 1/6 of its power above the 20 kHz
-// cutoff even with perfect in-band coding, so the click bounds follow the measured 4.4 to 7.5 dB.
+// About 3 dB under the least of twenty recordings and voices (2026-12-16: 11.79/13.02, 18.43/19.22 and 23.04/23.60 dB),
+// the sweep (22.71/26.00, 29.00/31.64 and 33.14/35.75) and the clicks (2.58/3.18, 7.58/7.62 and 7.62/7.66), which lose 1/6
+// of their power above the 20 kHz cutoff. The encoder spends bits where they are heard, so a better one may have less SNR.
 constexpr Rate rates[] = {
-    {32, {17, 16}, {24, 29}, {3, 3}},
-    {64, {24, 23}, {36, 38}, {5, 6}},
-    {96, {29, 28}, {36, 38}, {6, 6}}
+    {32, {8, 10}, {19, 23}, {1, 1}},
+    {64, {15, 16}, {26, 28}, {5, 5}},
+    {96, {20, 20}, {30, 32}, {5, 5}}
 };
 
 Samples round_trip(const Scratch & scratch, const Samples & input, int kbps, double * time = nullptr) {
     const auto stream = encode(input, kbps, input.size());
-    verify(stream, input.size(), kbps);
-    for (size_t chunk : {1, 7, 960, 4096}) {
+    verify(stream, input.size());
+    for (size_t chunk : {1, 7, 960, 1152, 4096}) {
         check(encode(input, kbps, chunk, true) == stream, "stream changes with chunk size " + std::to_string(chunk));
     }
     if (time) *time += seconds(input, kbps, stream);
@@ -263,11 +289,11 @@ int main(int argc, char ** argv) {
             sweep[i] = float(0.5 * std::sin(2 * 3.141592653589793 * t * (110 + 2800 * t)));
         }
         for (size_t i = 104; i < clicks.size(); i += 6343) clicks[i] = 0.9f;
-        // Exercise the extra frame needed past 840 samples, and the zero lace after a 255-byte packet.
-        for (int size : {0, 1, 119, 120, 839, 840, 841, 959, 960, 961, 1800, 1801, 4096}) {
-            const int rate = size % 2 ? 102 : 103;
+        // Past 648 samples the pre-skip takes one more frame.
+        for (int size : {0, 1, 2, 119, 120, 647, 648, 649, 959, 960, 961, 1608, 1609, 4096}) {
+            const int rate = size % 2 ? 24 : 64;
             const auto stream = encode(Samples(sweep.begin(), sweep.begin() + size), rate, 7);
-            verify(stream, size, rate);
+            verify(stream, size);
             decode(scratch, stream, size);
         }
 
@@ -277,7 +303,7 @@ int main(int argc, char ** argv) {
             double peak = 0;
             for (float v : silence) peak = std::max(peak, std::abs(double(v)));
             std::printf("%3d kbps  silence  peak %.3g\n", rate.kbps, peak);
-            check(peak < 1e-6, "noise in silent stream");
+            check(peak < 0.5 / 32768, "noise in silent stream");  // It rounds to zeros in 16 bits.
             ok &= test(scratch, sweep, "sweep", rate, rate.sweep);
             ok &= test(scratch, clicks, "clicks", rate, rate.clicks);
             double time = 0, duration = 0;

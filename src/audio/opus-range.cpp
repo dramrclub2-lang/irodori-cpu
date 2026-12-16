@@ -47,6 +47,12 @@ void Range::flag(bool one, int logp) {
     symbol(one ? total - 1 : 0, one ? 1 : total - 1, total);
 }
 
+void Range::choice(int index, const uint8_t * pdf) {
+    unsigned start = 0;
+    for (int i = 0; i < index; ++i) start += pdf[i];
+    symbol(start, pdf[index], 256);
+}
+
 void Range::uniform(uint32_t index, uint32_t size) {
     const int extra = std::max(0, bit_length(size - 1) - 8);
     symbol(index >> extra, 1, ((size - 1) >> extra) + 1);
@@ -64,6 +70,14 @@ void Range::raw(uint32_t value, int bits) {
         bits -= take;
     }
 }
+
+void Range::shrink(int bytes) {
+    const int raw = (raw_bits_ + 7) / 8, size = int(data_.size());
+    if (bytes > size || front_ + raw > bytes) throw std::logic_error("Opus frame cut below its contents");
+    data_.erase(size_t(bytes - raw), size_t(size - bytes));
+}
+
+int Range::tell() const { return 33 + front_ * 8 + raw_bits_ - bit_length(width_); }
 
 int Range::used() const {
     int log = bit_length(width_);

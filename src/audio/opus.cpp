@@ -4,10 +4,15 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 namespace irodori::audio {
 
 namespace {
+
+constexpr int frame = celt::frame;
+constexpr int skip = 312;  // Samples the decoder drops from the start.
+constexpr int most_packets = 25;  // On a page.
 
 void append(std::string & out, uint64_t value, int bytes) {
     for (int i = 0; i < bytes; ++i) out += char(value >> (8 * i));
@@ -22,36 +27,50 @@ uint32_t checksum(const char * data, size_t size) {
     return crc;
 }
 
-std::string encode(const float * x, int bytes, celt::Energies & history, bool & intra) {
-    using namespace celt;
-    Range range(bytes);
-    const bool silence = power(x, frame + overlap) == 0;
-    range.flag(silence, 15);
-    if (silence) {
-        history.fill(-28);
-        intra = true;
-    } else {
-        range.flag(false, 1);  // No pitch filter.
-        const bool short_blocks = transient(x);
-        range.flag(short_blocks, 3);
-        const auto spectrum = mdct(x, short_blocks);
-        const auto target = log_energy(spectrum);
-        coarse(range, target, history, intra);
-        intra = false;
-        const auto allocation = allocate(range, short_blocks, spectrum);
-        fine(range, allocation, target, history);
-        shapes(range, allocation, spectrum, short_blocks);
-        refine(range, allocation, target, history);
-    }
-    return range.finish();
-}
-
 }  // namespace
 
-OpusEncoder::OpusEncoder(int sample_rate, int bitrate_kbps) : bitrate_(bitrate_kbps) {
+// The samples waiting for their packets, and the packets' rate.
+class OpusEncoder::Packets {
+public:
+    explicit Packets(int kbps) : asked_(kbps * 160) { samples_.assign(past + skip, 0); }
+
+    void add(float sample) { samples_.push_back(sample); }
+    bool ready() const { return samples_.size() >= size_t(past + needed); }
+    void pad() { samples_.resize(std::max(samples_.size(), size_t(past + needed))); }
+
+    std::string next() {
+        // Eighths of a bit. The TOC, the lacing and the page headers take their part.
+        constexpr double around = 64 * (2 + 27.0 / most_packets);
+        const double target = asked_ - around;
+        const double budget = std::clamp(target - excess_ / 50, 0.7 * target, 1.3 * target);
+        celt::Range range(1275);
+        std::array<float, frame> x;
+        const float * s = samples_.data() + past + celt::overlap;
+        for (int i = 0; i < frame; ++i) x[i] = s[i] - celt::preemphasis * s[i - 1];
+        celt_.encode(range, x.data(), int(budget));
+        samples_.erase(samples_.begin(), samples_.begin() + frame);
+        const std::string data = range.finish();
+        excess_ = std::max(excess_ + 64.0 * data.size() + around - asked_, -10 * asked_);
+        return char(0xf8) + data;
+    }
+
+private:
+    static constexpr int past = 1;  // For the pre-emphasis.
+    static constexpr int needed = frame + celt::overlap;
+
+    double asked_, excess_ = 0;
+    std::vector<float> samples_;  // From `past` before the next frame.
+    celt::Encoder celt_{0};
+};
+
+OpusEncoder::OpusEncoder(int sample_rate, int bitrate_kbps) {
     if (sample_rate != 48000) throw std::invalid_argument("Opus requires 48000 Hz input");
-    if (bitrate_ < 16 || bitrate_ > 256) throw std::invalid_argument("Opus bitrate must be 16 to 256 kbps");
+    if (bitrate_kbps < 16 || bitrate_kbps > 256) throw std::invalid_argument("Opus bitrate must be 16 to 256 kbps");
+    packets_ = std::make_unique<Packets>(bitrate_kbps);
 }
+
+OpusEncoder::OpusEncoder(OpusEncoder &&) noexcept = default;
+OpusEncoder::~OpusEncoder() = default;
 
 void OpusEncoder::page(unsigned flags, uint64_t granule, std::string & out) {
     const size_t start = out.size();
@@ -71,17 +90,14 @@ void OpusEncoder::page(unsigned flags, uint64_t granule, std::string & out) {
     payload_.clear();
 }
 
-void OpusEncoder::packet(int padding, bool last, std::string & out) {
-    using namespace celt;
-    // Alternate packet lengths at odd kbps. One byte of the packet is the fullband mono 20 ms TOC.
-    const int bytes = (bitrate_ * 5 + int(frames_ % 2)) / 2;
-    const auto frame_data = encode(input_.data(), bytes - 1, energy_, intra_);
+void OpusEncoder::packet(bool last, std::string & out) {
+    const std::string data = packets_->next();
     if (!frames_) {
-        serial_ = checksum(frame_data.data(), frame_data.size());
+        serial_ = checksum(data.data(), data.size());
         payload_ = "OpusHead";
         payload_ += char(1);
         payload_ += char(1);
-        append(payload_, overlap, 2);
+        append(payload_, skip, 2);
         append(payload_, 48000, 4);
         append(payload_, 0, 3);
         lacing_ += char(payload_.size());
@@ -95,48 +111,37 @@ void OpusEncoder::packet(int padding, bool last, std::string & out) {
         lacing_ += char(payload_.size());
         page(0, 0, out);
     }
-
-    lacing_.append(bytes / 255, char(255));
-    lacing_ += char(bytes % 255);
-    payload_ += char(0xf8);
-    payload_ += frame_data;
+    if (lacing_.size() + data.size() / 255 + 1 > 255) page(0, frames_ * frame, out);
+    lacing_.append(data.size() / 255, char(255));
+    lacing_ += char(data.size() % 255);
+    payload_ += data;
     ++frames_;
-    // Deliver the first 20 ms immediately, then amortize the page header over four packets.
-    if (last || frames_ % 4 == 1) page(last ? 4 : 0, frames_ * frame - padding, out);
-    std::copy_n(input_.data() + frame, overlap, input_.data());
-    filled_ = 0;
+    // Deliver the first 20 ms at once, then spread a page's header over more and more packets, up to half a second.
+    if (++waiting_ == page_size_ || last) {
+        page(last ? 4 : 0, last ? samples_ + skip : frames_ * frame, out);
+        waiting_ = 0;
+        page_size_ = std::min(2 * page_size_, most_packets);
+    }
 }
 
 void OpusEncoder::write(const float * samples, size_t n, std::string & out) {
-    using namespace celt;
     if (finished_) throw std::logic_error("cannot write to a finished Opus stream");
-    while (n) {
-        const size_t take = std::min(n, size_t(frame - filled_));
-        for (size_t i = 0; i < take; ++i) {
-            if (!std::isfinite(samples[i])) throw std::invalid_argument("non-finite Opus input sample");
-            const float sample = std::clamp(samples[i], -1.0f, 1.0f);
-            input_[overlap + filled_++] = sample - preemphasis * previous_;
-            previous_ = sample;
-        }
-        n -= take;
-        samples += take;
-        if (filled_ == frame) packet(0, false, out);
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(samples[i])) throw std::invalid_argument("non-finite Opus input sample");
+        packets_->add(std::clamp(samples[i], -1.0f, 1.0f));
+        ++samples_;
+        if (packets_->ready()) packet(false, out);
     }
 }
 
 void OpusEncoder::finish(std::string & out) {
-    using namespace celt;
     if (finished_) return;
     finished_ = true;
-    int remaining = filled_ + overlap;
-    std::fill(input_.begin() + overlap + filled_, input_.end(), 0);
-    input_[overlap + filled_] = -preemphasis * previous_;
-    if (remaining > frame) {
-        packet(0, false, out);
-        remaining -= frame;
-        std::fill(input_.begin() + overlap, input_.end(), 0);
+    const uint64_t frames = (samples_ + skip + frame - 1) / frame;
+    while (frames_ < frames) {
+        packets_->pad();
+        packet(frames_ + 1 == frames, out);
     }
-    packet(frame - remaining, true, out);
 }
 
 }  // namespace irodori::audio

@@ -38,6 +38,9 @@ add_library(irodori STATIC
     src/wav.cpp
     src/audio/opus.cpp
     src/audio/opus-range.cpp
+    src/audio/opus-celt.cpp
+    src/audio/opus-pitch.cpp
+    src/audio/opus-analysis.cpp
     src/audio/opus-mdct.cpp
     src/audio/opus-energy.cpp
     src/audio/opus-allocation.cpp

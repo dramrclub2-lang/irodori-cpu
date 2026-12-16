@@ -1,5 +1,6 @@
 #include "opus-celt.h"
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 
@@ -89,16 +90,6 @@ double power(const float * x, int n) {
     return sum;
 }
 
-bool transient(const float * x) {
-    double previous = power(x, overlap);
-    for (int i = overlap; i <= frame; i += overlap) {
-        const double next = power(x + i, overlap);
-        if (next > 32 * previous + 1e-5) return true;
-        previous = 0.5 * (previous + next);
-    }
-    return false;
-}
-
 Spectrum mdct(const float * x, bool short_blocks) {
     Spectrum result{};
     if (short_blocks) {
@@ -106,15 +97,30 @@ Spectrum mdct(const float * x, bool short_blocks) {
         for (int t = 0; t < 8; ++t) {
             float block[overlap];
             transform.run(x + t * overlap, block);
-            for (int i = 0; i < bands; ++i) {
-                for (int j = 0; j < width(i); ++j) result[8 * edge[i] + t * width(i) + j] = block[edge[i] + j];
-            }
+            for (int i = 0; i < edge[bands]; ++i) result[8 * i + t] = block[i];
         }
     } else {
         static const Transform<frame> transform;
         transform.run(x, result.data());
     }
     return result;
+}
+
+Energies log_energy(const Spectrum & spectrum) {
+    Energies result;
+    for (int i = 0; i < bands; ++i) {
+        const double sum = power(spectrum.data() + 8 * edge[i], 8 * width(i));
+        result[i] = float(0.5 * std::log2(std::max(sum, 1e-10)) - mean_energy[i] / 16.0);
+    }
+    return result;
+}
+
+void normalize(Spectrum & spectrum) {
+    for (int i = 0; i < bands; ++i) {
+        float * x = spectrum.data() + 8 * edge[i];
+        const float scale = float(1 / std::sqrt(1e-20 + power(x, 8 * width(i))));
+        for (int j = 0; j < 8 * width(i); ++j) x[j] *= scale;
+    }
 }
 
 }  // namespace irodori::audio::celt
