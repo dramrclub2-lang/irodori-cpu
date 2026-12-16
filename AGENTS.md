@@ -47,6 +47,9 @@ Muse. Earlier versions of the model are not read.
   makes of them (`Irodori-TTS-1.3B-MF-v5-F16.gguf`, `Irodori-TTS-1.3B-v5-F16.gguf` and their Q8_0 files) with its own
   reader; nothing of ggml is linked. A Q8_0 file runs at every precision: int8 rounds its values again to a scale for
   each row, and f32 keeps them in half precision.
+- The codec's decoder is the file's own or, where the file holds them, one of DeNA's two distilled ones (`w768-48k`,
+  `w384-48k`), chosen by a request's `codec_decoder` as in speech.cpp 0.19.0. They compute something else, so the own
+  one (`original`) is the default, and nothing of them is read before a request names one.
 - It needs nothing of speech.cpp to run: `irodori-cpu pull` fetches those files from the repositories, revisions and
   SHA-256 that speech.cpp 3df264c's catalog pins (`tools/models.cpp`), into speech.cpp's model folder so that the two
   share them, and `irodori-cpu voice` makes voice files as `speech voice` does, the same file for the same latent.
@@ -91,8 +94,9 @@ Muse. Earlier versions of the model are not read.
   rounding to half precision and BF16 and the int8 quantization that every set shares, so that the plain kernels
   multiply the same values.
 - `src/stages.*`: each request stage's time and multiply-adds, which the worker's `end` line gives.
-- `src/codec.*`: the codec's decoder, a sentence's latent to its samples at once. `src/codec-conv.*`: a convolution of
-  the decoder or the encoder, packed, a residual unit's conv1 as its DFT's bins, an upsampling as its F(3, 2) products.
+- `src/codec.*`: the codec's decoder, its own or a distilled one, which has the same layers with fewer channels: a
+  sentence's latent to its samples at once. `src/codec-conv.*`: a convolution of the decoder or the encoder, packed, a
+  residual unit's conv1 as its DFT's bins, an upsampling as its F(3, 2) products.
 - `src/dit.*`: the DiT: a sentence's condition keys and values once (`prepare`), a continuation's history among them
   with its keys turned to its patches' positions, the time condition and its AdaLN modulation once per time, and the
   velocity of a step for each guided branch, the branches as rows of one pass. PDD's output projection is packed
@@ -163,12 +167,14 @@ Muse. Earlier versions of the model are not read.
   `dit-check`, `text-check`, `voice-check`, `synthesis-check` and `encoder-check` (the loudness and the encoder against
   a reference's dumps), each `<model.gguf> <dump dir>...`, with the plain kernels under `IRODORI_KERNELS=plain` and at a
   precision under `IRODORI_PRECISION=bf16` or `int8`; `tests/meta.h` reads a dump's `meta.json` and `tests/bounds.h`
-  holds each precision's bounds. `kernels-check` compares the CPU's kernels with the plain ones at every precision and
-  weight type. `signature-check` and `update-check` check what `update` checks a release with, on
-  `tests/data/signature`, which `tests/make-signature-data.py` writes: Wycheproof's P-256 vectors, OpenSSL's verdicts,
-  SHA-512 digests, SSH signatures of throwaway keys and fake releases. `serve-check.py` sends serve valid and broken
+  holds each precision's bounds. `codec-check` checks each distilled decoder the file holds too, where the dump has its
+  `decoder-<name>/`, which speech.cpp's `dump_decoders.py` writes. `kernels-check` compares the CPU's kernels with the
+  plain ones at every precision and weight type (the codec's in `kernels-check-codec.cpp`). `signature-check` and
+  `update-check` check what `update` checks a release with, on `tests/data/signature`, which
+  `tests/make-signature-data.py` writes: Wycheproof's P-256 vectors, OpenSSL's verdicts, SHA-512 digests, SSH signatures
+  of throwaway keys and fake releases. `serve-check.py` sends serve valid and broken
   requests, `worker-check.py` sends the worker a continuation's chunks among other requests and broken ones, and checks its
-  `--parallel`, `parallel-check` the thread groups,
+  `--parallel` and each `codec_decoder` of the file, `parallel-check` the thread groups,
   `stream-check.py` (on `stream-encode`) checks FLAC lossless and the 24 kHz PCM, `opus-check` decodes Opus with
   ffmpeg's own decoder and with libopus where ffmpeg has it, and measures its SNR, `audio-check` does so for MP3 and AAC (with lame and Apple's decoder where present), and
   `sentences-check` the sentence boundaries. `say-snr.py` says one sentence with each kernel set and gives its SNR
@@ -186,7 +192,7 @@ Muse. Earlier versions of the model are not read.
   40 and 16 steps computed from a run of 8, the CER only when asked), `load-probe.py` (the disk's read speed and a worker's load and first
   requests from a dropped page cache, a prefetched one and a warm one), `release-runs.py` (releases'
   workers on the same sentences, in turn, a published one or CI's archive of main, with flags of their own), `set-runs.py` (a build's kernel sets on the same sentences, in turn), `stage-profile.cpp` (each operation's and shape's time in a warm DiT step
-  or decoder pass) and `attention.cpp` (the DiT's attention alone).
+  or decoder pass, `codec=DECODER` a distilled one's) and `attention.cpp` (the DiT's attention alone).
 
 Build with `cmake -B build && cmake --build build -j`.
 
@@ -1498,8 +1504,68 @@ another process reached at least 3 cores. On v5-Small at 40 steps the same compa
 4 rounds) gave 8.897 to 4.842, 6.385 to 6.427 and 7.511 to 6.305 s. The spread hides small changes on either
 existing model.
 
+### The distilled codec decoders
+
+DeNA's two distilled decoders of the codec, `codec_decoder` `w768-48k` and `w384-48k` as speech.cpp 0.19.0 names them,
+have the own decoder's layers and rates with 768 and 384 channels after `conv_in` where it has 1,536. Their last units
+have 48 and 24 channels, so the DFT's conv1 takes multiples of 8 channels since 266714e, where it took multiples of 16.
+Through the worker, 14.6 s of speech took 442.6 G multiply-adds in the own decoder, 102.9 in w768-48k and 26.3 in
+w384-48k. A file without the key `irodori-tts.codec.distilled_decoders`, as the pinned ones are, refuses the option.
+
+`codec-check` against the official decoders (2026-12-17, speech.cpp's Q8_0 file of v5-PDD-4step, whose codec is v5's),
+in dB over `sme`, `i8mm`, `dotprod` and `neon` on an Apple M5 with the dumps pdd4-noref-short, pdd4-continuation-wav,
+pdd2-ref-tags, ref-tags and mf-continuation-latent, and the plain kernels with three of them:
+
+| Samples | f32 | bf16 | int8 | The lowest stage at int8 |
+|---|---|---|---|---|
+| The codec's own | 113.7 to 116.9 | 46.1 to 47.4 | 28.5 to 31.8 | 24.2 (blk.1) |
+| w768-48k | 116.9 to 119.4 | 46.2 to 47.3 | 31.1 to 33.2 | 28.9 (blk.3) |
+| w384-48k | 113.6 to 118.6 | 40.9 to 44.5 | 27.8 to 30.5 | 25.8 (blk.3) |
+
+The chunked samples came within 0.2 dB of these, the same on 1, 3 and 4 threads. noise-kv, on which the own decoder
+comes lowest, has no official output of the distilled ones. Against each decoder's own f32 samples, which gave the own
+one its official 39.5 and 22.7 dB there, w768-48k came 38.7 to 39.3 at bf16 and 25.4 to 25.5 at int8, and w384-48k 35.3
+with the plain kernels, 33.9 with `sme` and 21.8 to 22.3 at int8, the lowest of 29 dumps. So `tests/bounds.h` holds the
+distilled decoders to 30 dB at bf16, where it holds the codec's own to 35, and to the same bounds otherwise.
+
+The x86 sets ran on the M5 alone, on pdd4-noref-short: the AVX-512 ones and `amx` through SIMDe, `avx2` and `avx-vnni`
+under Rosetta (vpdpbusd and the tiles emulated). They fell within the table's ranges, and `kernels-check` passed on all
+ten sets with the narrow shapes, int8 equal to plain's to the bit. Both checks ran under AddressSanitizer too without a
+report, but `avx512-skx`, and `codec-check` on `amx` past f32. No x86 CPU has run the distilled decoders yet, nor timed
+them. The own decoder gave fe163a0's samples and stages byte for byte on the eleven sets, plain among them, at f32, bf16
+and int8.
+
+A decoder pass of 640 frames (25.6 s of speech, pdd2-long-continuation) on the M5, each build and decoder in turn, the
+medians of 7 rounds on `sme` at int8 and f32 with 4 threads, 5 on `dotprod` and 3 otherwise (2026-12-17, other agents'
+load average 3 to 9):
+
+| Run | fe163a0 | The codec's own | w768-48k | w384-48k |
+|---|---|---|---|---|
+| int8, `sme`, 4 threads | 0.769 s | 0.765 s | 0.342 s | 0.188 s |
+| int8, `sme`, 2 threads | 1.158 s | 1.148 s | 0.561 s | 0.331 s |
+| bf16, `sme`, 4 threads | 1.108 s | 1.111 s | 0.400 s | 0.190 s |
+| f32, `sme`, 4 threads | 1.263 s | 1.264 s | 0.383 s | 0.164 s |
+| int8, `dotprod`, 4 threads | 1.279 s | 1.305 s | 0.427 s | 0.191 s |
+| f32, `dotprod`, 4 threads | 3.736 s | 3.771 s | 0.970 s | 0.311 s |
+
+The own decoder alone against fe163a0 at int8, 10 to 14 more rounds, ran at 1.000 of its time on `dotprod` with 4
+threads, 1.001 with 1, 1.000 on `neon` with 1 and 1.002 on `sme` with 4, the medians of each round's ratio. Taking 24
+channels through the DFT brought w384-48k's pass of 250 frames on 1 thread from 387 to 288 ms on `sme` at int8, 374 to
+296 on `dotprod` and 588 to 470 on `neon`, and at f32 from 260 to 246, 581 to 473 and 542 to 493 (the fastest of 5
+rounds); at bf16 `sme` took 244 where 235.
+
+A distilled decoder is packed on its first request (0.02 and 0.006 s at int8) and kept, by each lane for itself. The
+worker's peak memory footprint on the M5 at int8, `sme`, 4 threads, 14.6 s of speech from v5-Small-MF's Q8_0 file with
+the two decoders added: 875 MiB with the own decoder, as fe163a0, 963 with w768-48k asked for after it, 908 with
+w384-48k and 986 with both; with `--low-memory` 539, 563, 548 and 568 MiB, and 470 and 439 where every request names
+w768-48k or w384-48k. Without `--low-memory` the own decoder is packed at load whatever the requests name. How the
+distilled decoders sound was not measured here.
+
 ### Open questions
 
+- The distilled codec decoders have not run on an x86 CPU (above). The DFT's AVX-512 loops take each vector's first
+  channel from a `min` since 266714e, for the codec's own decoder too, whose speed there is to be compared with
+  fe163a0's.
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
 - On the M5 more threads than its 4 performance cores ran faster under other agents' load (The ARM sets, above), the
   rounds 30% apart; whether the default should take the efficiency cores too waits for a quiet machine.
