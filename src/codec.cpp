@@ -22,12 +22,20 @@ thread_local int64_t t_chunk_cap = 0;
 
 }  // namespace
 
+std::vector<std::string> codec_decoders(const Gguf & m) {
+    std::vector<std::string> names = {kOwnDecoder};
+    const std::string key = "irodori-tts.codec.distilled_decoders";
+    if (m.has(key)) names.insert(names.end(), m.strings(key).begin(), m.strings(key).end());
+    return names;
+}
+
 Codec::Codec(const Codec & other)
-    : m_(other.m_), k_(other.k_), latent_dim_(other.latent_dim_), hop_(other.hop_), sample_rate_(other.sample_rate_),
-      reach_(other.reach_), rates_(other.rates_), split_block_(other.split_block_), halo_in_(other.halo_in_),
+    : m_(other.m_), k_(other.k_), prefix_(other.prefix_), latent_dim_(other.latent_dim_), hop_(other.hop_),
+      sample_rate_(other.sample_rate_), reach_(other.reach_), rates_(other.rates_), split_block_(other.split_block_), halo_in_(other.halo_in_),
       weights_(other.weights_) {}
 
-Codec::Codec(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels) {
+Codec::Codec(const Gguf & model, const Kernels & kernels, const std::string & decoder)
+    : m_(model), k_(kernels), prefix_(decoder == kOwnDecoder ? "codec.dec." : "codec.distilled." + decoder + ".") {
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
     sample_rate_ = (int) m_.u64("speech.sample_rate");
@@ -38,10 +46,10 @@ Codec::Codec(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernel
         product *= r;
     }
     if (product != hop_) throw std::runtime_error("the decoder's rates do not multiply to its hop");
-    add_conv("codec.dec.in_proj");
-    add_conv("codec.dec.conv_in");
+    add_conv(prefix_ + "in_proj");
+    add_conv(prefix_ + "conv_in");
     for (size_t b = 0; b < rates_.size(); b++) {
-        const std::string blk = "codec.dec.blk." + std::to_string(b);
+        const std::string blk = prefix_ + "blk." + std::to_string(b);
         add_snake(blk + ".snake");
         add_conv(blk + ".up", CodecConv::Use::Upsampling);
         for (int j = 0; j < kResidualUnits; j++) {
@@ -52,17 +60,17 @@ Codec::Codec(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernel
             add_conv(res + ".conv2");
         }
     }
-    add_snake("codec.dec.out_snake");
-    add_conv("codec.dec.conv_out");
+    add_snake(prefix_ + "out_snake");
+    add_conv(prefix_ + "conv_out");
 
     // From the last layer to the first, the samples beyond a frame's own that a layer's output depends on: a convolution
     // of width k and dilation d adds (k - 1) d / 2, and a transposed convolution of stride s, which gives each half of an
     // output frame from its input frame and one neighbour, turns r samples into ceil((r + s / 2) / s) input frames.
     halo_in_.resize(rates_.size() + 1);
-    int64_t reach = (conv("codec.dec.conv_out").k - 1) / 2;
+    int64_t reach = (conv(prefix_ + "conv_out").k - 1) / 2;
     halo_in_[rates_.size()] = reach;
     for (size_t b = rates_.size(); b-- > 0;) {
-        const std::string blk = "codec.dec.blk." + std::to_string(b);
+        const std::string blk = prefix_ + "blk." + std::to_string(b);
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             reach += (conv(blk + ".res." + std::to_string(j) + ".conv1").k - 1) * dilation / 2;
             reach += (conv(blk + ".res." + std::to_string(j) + ".conv2").k - 1) / 2;
@@ -70,7 +78,7 @@ Codec::Codec(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernel
         reach = (reach + rates_[b] / 2 + rates_[b] - 1) / rates_[b];
         halo_in_[b] = reach;
     }
-    reach_ = (int) (reach + (conv("codec.dec.conv_in").k - 1) / 2 + (conv("codec.dec.in_proj").k - 1) / 2);
+    reach_ = (int) (reach + (conv(prefix_ + "conv_in").k - 1) / 2 + (conv(prefix_ + "in_proj").k - 1) / 2);
     // The last blocks (blk.2, blk.3, conv_out and tanh on v5, 76% of the codec's time and about 18 MB of float32
     // activations a second of speech) run in time chunks that stay in the cache, from the first block whose upsampling
     // to the end is at most 32 and whose halo is at most 16 frames (idunafu, Ryzen 9 9950X, 2026-12-14).
@@ -128,14 +136,14 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     if (latent.size() % latent_dim_ != 0) throw std::runtime_error("the latent is not whole frames");
     int64_t t = (int64_t) latent.size() / latent_dim_;
     if (t == 0) return {};
-    const CodecConv & in_proj = conv("codec.dec.in_proj");
-    if (in_proj.in != latent_dim_) throw std::runtime_error("codec.dec.in_proj does not read the latent");
-    const CodecConv & conv_in = conv("codec.dec.conv_in");
+    const CodecConv & in_proj = conv(prefix_ + "in_proj");
+    if (in_proj.in != latent_dim_) throw std::runtime_error(prefix_ + "in_proj does not read the latent");
+    const CodecConv & conv_in = conv(prefix_ + "conv_in");
     const size_t prefix_blocks = (!stage && split_block_ < rates_.size()) ? split_block_ : rates_.size();
     int64_t most = t * std::max(in_proj.out, conv_in.out);
     for (size_t b = 0, s = 1; b < prefix_blocks; b++) {
         s *= rates_[b];
-        most = std::max(most, t * (int64_t) s * conv("codec.dec.blk." + std::to_string(b) + ".up").out);
+        most = std::max(most, t * (int64_t) s * conv(prefix_ + "blk." + std::to_string(b) + ".up").out);
     }
     // Two buffers of the largest unchunked layer's output, reused by every layer and left uninitialized, since each
     // kernel writes all of its output: a zero-filled vector for each layer took 23% of the codec's time at int8 under
@@ -168,7 +176,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
 
     for (size_t b = 0; b < prefix_blocks; b++) {
         if (cancelled && cancelled()) return {};
-        const std::string blk = "codec.dec.blk." + std::to_string(b);
+        const std::string blk = prefix_ + "blk." + std::to_string(b);
         const CodecConv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
         count_macs(up.macs(t));
@@ -188,11 +196,11 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         report(("codec_block" + std::to_string(b)).c_str(), x, c);
     }
 
-    const CodecConv & out = conv("codec.dec.conv_out");
-    if (out.out != 1) throw std::runtime_error("codec.dec.conv_out does not give one channel");
+    const CodecConv & out = conv(prefix_ + "conv_out");
+    if (out.out != 1) throw std::runtime_error(prefix_ + "conv_out does not give one channel");
     if (prefix_blocks == rates_.size()) {
         std::vector<float> samples((size_t) t);
-        snake_run(snake("codec.dec.out_snake"), out, x, x, samples.data());
+        snake_run(snake(prefix_ + "out_snake"), out, x, x, samples.data());
         k_.tanh(samples.data(), t);
         if (emit) emit(samples.data(), t);
         return samples;
@@ -208,7 +216,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     std::vector<SuffixBlock> suffix;
     int64_t suffix_t = t, suffix_c = c;
     for (size_t b = prefix_blocks; b < rates_.size(); b++) {
-        const std::string blk = "codec.dec.blk." + std::to_string(b);
+        const std::string blk = prefix_ + "blk." + std::to_string(b);
         const CodecConv & up = conv(blk + ".up");
         if (up.in != suffix_c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
         count_macs(up.macs(suffix_t));
@@ -225,7 +233,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         suffix.push_back(sb);
     }
     count_macs((double) suffix_t * out.in * out.out * out.k);
-    const Snake out_snake = snake("codec.dec.out_snake");
+    const Snake out_snake = snake(prefix_ + "out_snake");
 
     // Choose a time chunk in prefix_blocks' output frames that keeps all threads' working buffers inside L3 while
     // keeping halo overlap small: at most 384 frames, and a multiple of 4 chunks of at least 64 frames, so that 1, 2 or 4

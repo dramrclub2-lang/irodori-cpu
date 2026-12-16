@@ -1,5 +1,6 @@
 // Mean times for one warm DiT step or decoder pass on fixed synthetic inputs, grouped by operation and shape.
-//   IRODORI_PRECISION=f32 build/stage-profile <model.gguf> dit|codec [threads [frames [repeats]]]
+//   IRODORI_PRECISION=f32 build/stage-profile <model.gguf> dit|codec[=DECODER] [threads [frames [repeats]]]
+// DECODER is one of the file's codec_decoder, its own (original) by default.
 // The wrappers time whole calls on the caller's thread, including the wait for the last worker.
 
 #include <chrono>
@@ -156,12 +157,16 @@ template <typename F> void measure(int repeats, F run) {
 }  // namespace
 
 int main(int argc, char ** argv) {
-    const std::string stage = argc > 2 ? argv[2] : "";
+    std::string stage = argc > 2 ? argv[2] : "", decoder = kOwnDecoder;
+    if (stage.rfind("codec=", 0) == 0) {
+        decoder = stage.substr(6);
+        stage = "codec";
+    }
     const int workers = argc > 3 ? std::atoi(argv[3]) : 4;
     const int frames = argc > 4 ? std::atoi(argv[4]) : (stage == "dit" ? 240 : 96);
     const int repeats = argc > 5 ? std::atoi(argv[5]) : 5;
     if (argc > 6 || (stage != "dit" && stage != "codec") || workers < 1 || frames < 1 || repeats < 1) {
-        std::fprintf(stderr, "usage: %s <model.gguf> dit|codec [threads [frames [repeats]]]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <model.gguf> dit|codec[=DECODER] [threads [frames [repeats]]]\n", argv[0]);
         return 2;
     }
     try {
@@ -177,7 +182,7 @@ int main(int argc, char ** argv) {
         std::normal_distribution<float> unit;
         for (float & v : x) v = unit(g);
         if (stage == "codec") {
-            Codec codec(model, k);
+            Codec codec(model, k, decoder);
             measure(repeats, [&] { codec.decode(x); });
         } else {
             Dit dit(model, k);

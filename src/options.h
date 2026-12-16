@@ -15,7 +15,9 @@ namespace irodori {
 using Values = std::map<std::string, JsonScalar>;
 
 /**
- * The options of speech.cpp's vocabulary that an Irodori-TTS v5 model takes, with their types and ranges.
+ * The options of speech.cpp's vocabulary that an Irodori-TTS v5 model takes, as `speech worker` takes them: every model
+ * takes the length, the voice and the tail; v5-Small alone the guidance; v5-Small and PDD the voice caption; a file with
+ * distilled decoders of the codec the choice of one; with their types and ranges.
  */
 class Options {
 public:
@@ -24,7 +26,7 @@ public:
     /**
      * Throws RequestError unless `name` is an option this model takes and `value` is of its type and in its range:
      * unsupported for an option the model does not take, invalid_argument for a value of another type or choice,
-     * out_of_range for a number outside its range.
+     * out_of_range for a number outside its range or a codec_decoder the file does not hold.
      */
     void check(const std::string & name, const JsonScalar & value) const;
 

@@ -49,6 +49,7 @@ public:
     double f64(const std::string & key) const;
     const std::string & str(const std::string & key) const;
     std::vector<int64_t> ints(const std::string & key) const;
+    const std::vector<std::string> & strings(const std::string & key) const;
     bool boolean(const std::string & key) const;
 
     /**

@@ -12,10 +12,19 @@
 
 namespace irodori {
 
-/** The decoder of Semantic-DACVAE-Japanese-32dim: a latent of 25 frames a second to 48 kHz samples. */
+/** The codec's own decoder among the names a request chooses one by (codec_decoder). */
+inline constexpr char kOwnDecoder[] = "original";
+
+/** The decoders the file holds: the codec's own, then the distilled ones, of which an older file holds none. */
+std::vector<std::string> codec_decoders(const Gguf & model);
+
+/**
+ * A decoder of Semantic-DACVAE-Japanese-32dim: a latent of 25 frames a second to 48 kHz samples. The distilled ones
+ * have the layers and the rates of the codec's own with fewer channels.
+ */
 class Codec {
 public:
-    Codec(const Gguf & model, const Kernels & kernels);
+    Codec(const Gguf & model, const Kernels & kernels, const std::string & decoder = kOwnDecoder);
     Codec(const Codec & other);
 
     /** Called with each stage's output, [T, C] time-major, for checks. */
@@ -51,6 +60,7 @@ private:
 
     const Gguf & m_;
     const Kernels & k_;
+    std::string prefix_;  // of the decoder's tensors
     int latent_dim_, hop_, sample_rate_, reach_ = 0;
     std::vector<int64_t> rates_;
     size_t split_block_ = 0;

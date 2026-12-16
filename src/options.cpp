@@ -96,6 +96,7 @@ Options::Options(const Gguf & m, const Synthesizer & synth) : synth_(synth) {
         // The words of the speech a continuation follows, which comes as the worker's chunks, serve's original_audio
         // or say's --original-audio.
         {"original_text", synth.continues(), {Type::String, -inf, inf, false, {}}},
+        {"codec_decoder", synth.decoders().size() > 1, {Type::String, -inf, inf, false, synth.decoders()}},
     };
     for (const Row & r : rows) {
         Spec s = r.spec;
@@ -107,7 +108,7 @@ Options::Options(const Gguf & m, const Synthesizer & synth) : synth_(synth) {
     const TailCut & tail = synth.default_tail();
     defaults_ = {{"steps", (double) synth.default_steps()}, {"keep_tail", tail.keep}, {"tail_window_size", (double) tail.window},
                  {"tail_std_threshold", decimal(tail.std_threshold)}, {"tail_mean_threshold", decimal(tail.mean_threshold)},
-                 {"language", std::string("auto")}};
+                 {"language", std::string("auto")}, {"codec_decoder", synth.decoders().front()}};
     if (rf) {
         const Guidance & g = synth.default_guidance();
         defaults_.insert({{"cfg_scale_text", decimal(g.text)}, {"cfg_scale_speaker", decimal(g.speaker)},
@@ -180,6 +181,7 @@ void Options::check(const std::string & name, const JsonScalar & value) const {
     const auto it = specs_.find(name);
     if (it == specs_.end() || !it->second.taken) {
         const std::string why = name == "original_text"     ? "; it continues no speech"
+                                : name == "codec_decoder"   ? "; its file holds the codec's own decoder alone"
                                 : name == "voice_caption"   ? "; this model was not trained with voice captions, so choose the voice with a reference"
                                 : it == specs_.end()        ? ""
                                 : synth_.guided()           ? ""
@@ -199,7 +201,9 @@ void Options::check(const std::string & name, const JsonScalar & value) const {
         if (!s.choices.empty() && std::find(s.choices.begin(), s.choices.end(), v) == s.choices.end()) {
             std::string list;
             for (const std::string & c : s.choices) list += (list.empty() ? "" : ", ") + c;
-            throw RequestError("invalid_argument", name + " is " + v + "; it takes " + list, name);
+            // speech.cpp refuses any value outside an option's choices as out_of_range; the options with choices that were
+            // here before codec_decoder answer invalid_argument, which the programs that read their errors know.
+            throw RequestError(name == "codec_decoder" ? "out_of_range" : "invalid_argument", name + " is " + v + "; it takes " + list, name);
         }
         return;
     }
@@ -230,6 +234,7 @@ Request Options::request(const std::string & text, const Values & values, uint64
     if (has("instructions")) r.style = str("instructions");
     if (has("voice_caption")) r.caption = str("voice_caption");
     if (has("original_text")) r.original_text = str("original_text");
+    if (has("codec_decoder")) r.decoder = str("codec_decoder");
     TailCut tail = synth_.default_tail();
     if (has("keep_tail")) tail.keep = std::get<bool>(values.at("keep_tail"));
     if (has("tail_window_size")) tail.window = (int) num("tail_window_size");

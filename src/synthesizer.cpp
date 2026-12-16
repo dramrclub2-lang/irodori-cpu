@@ -78,6 +78,7 @@ void Synthesizer::ConditionCache::put(const std::string & key, CachedCondition v
 Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory)
     : m_(model), k_(kernels), dit_k_(kernels_at(kernels, p.dit, p.attention)), codec_k_(kernels_at(kernels, p.codec)),
       low_memory_(low_memory), text_(model, kernels, low_memory) {
+    decoders_ = codec_decoders(m_);
     sampler_config_ = read_sampler_config(m_);
     length_limits_ = read_length_limits(m_);
     sample_rate_ = (int) m_.u64("speech.sample_rate");
@@ -114,8 +115,9 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
 
 Synthesizer::Synthesizer(const Synthesizer & base)
     : m_(base.m_), k_(base.k_), dit_k_(base.dit_k_), codec_k_(base.codec_k_), low_memory_(base.low_memory_), text_(base.text_),
-      duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), sampler_config_(base.sampler_config_),
-      length_limits_(base.length_limits_), sample_rate_(base.sample_rate_), codec_hop_(base.codec_hop_), tail_(base.tail_),
+      duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), decoders_(base.decoders_),
+      sampler_config_(base.sampler_config_), length_limits_(base.length_limits_), sample_rate_(base.sample_rate_),
+      codec_hop_(base.codec_hop_), tail_(base.tail_),
       caption_prefix_(base.caption_prefix_), style_prefix_(base.style_prefix_), caption_max_tokens_(base.caption_max_tokens_),
       style_max_tokens_(base.style_max_tokens_), speaker_dim_(base.speaker_dim_), latent_dim_(base.latent_dim_), tags_(base.tags_),
       continues_(base.continues_), prefix_max_frames_(base.prefix_max_frames_), clip_frames_(base.clip_frames_),
@@ -157,6 +159,12 @@ Voice Synthesizer::load_voice(const std::string & path) const {
     return voice_from_latent(std::vector<float>(t.f32(), t.f32() + t.elements()));
 }
 
+Codec & Synthesizer::codec(const std::string & name) {
+    if (name != kOwnDecoder) return distilled_.try_emplace(name, m_, codec_k_, name).first->second;
+    if (!codec_) codec_.emplace(m_, codec_k_);
+    return *codec_;
+}
+
 std::vector<float> Synthesizer::encode_history(const Preceding & p, const std::function<int64_t(int64_t)> & last, int64_t & total) {
     if (!p.latent.empty()) {
         total = (int64_t) p.latent.size() / latent_dim_;
@@ -182,6 +190,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     // The request's settings, checked as speech.cpp's Synthesizer::check() checks them, before any work.
     const bool reference = voice.tokens > 0;
     if (r.guidance && !guided()) throw std::logic_error("a MeanFlow or PDD model takes no guidance");
+    if (std::find(decoders_.begin(), decoders_.end(), r.decoder) == decoders_.end()) throw std::logic_error("the file holds no decoder " + r.decoder);
     const std::string caption = has_caption() ? caption_text(r.caption, caption_prefix_) : "";
     if (caption.empty() && !caption_text(r.caption, "").empty()) {
         throw RequestError("unsupported", "this model was not trained with voice captions; choose the voice with a reference, or leave out voice_caption",
@@ -382,12 +391,12 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     }
     t0 = std::chrono::steady_clock::now();
     scope.emplace(out.stages, Stage::Codec);
-    if (!codec_) codec_.emplace(m_, codec_k_);
+    Codec & codec = this->codec(r.decoder);
     // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
-    const int decoded = std::min(length.frames, (int) ((samples + codec_->hop() - 1) / codec_->hop()) + codec_->reach());
+    const int decoded = std::min(length.frames, (int) ((samples + codec.hop() - 1) / codec.hop()) + codec.reach());
     x.resize((size_t) decoded * latent_dim_);
     if (context > 0) x.insert(x.begin(), history.end() - (std::ptrdiff_t) (context * latent_dim_), history.end());
-    const int64_t skip = context * codec_->hop();
+    const int64_t skip = context * codec.hop();
     int64_t sent = 0, skipped = 0;
     Codec::Emit emit;
     if (send) {
@@ -400,11 +409,12 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
             sent += std::max<int64_t>(n, 0);
         };
     }
-    out.samples = codec_->decode(x, nullptr, emit, r.cancelled);
+    out.samples = codec.decode(x, nullptr, emit, r.cancelled);
     if (skip > 0) out.samples.erase(out.samples.begin(), out.samples.begin() + (std::ptrdiff_t) std::min<int64_t>(skip, (int64_t) out.samples.size()));
     if (low_memory_) {
-        codec_->release_buffers();
+        codec.release_buffers();
         codec_.reset();
+        distilled_.clear();
         trim_memory();
     }
     out.codec_seconds = seconds_since(t0);

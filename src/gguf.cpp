@@ -265,6 +265,12 @@ std::vector<int64_t> Gguf::ints(const std::string & key) const {
     throw std::runtime_error(key + " is not an array of integers");
 }
 
+const std::vector<std::string> & Gguf::strings(const std::string & key) const {
+    const Value & v = value(key);
+    if (const auto * a = std::get_if<std::vector<std::string>>(&v)) return *a;
+    throw std::runtime_error(key + " is not an array of strings");
+}
+
 bool Gguf::boolean(const std::string & key) const {
     const Value & v = value(key);
     if (const auto * b = std::get_if<bool>(&v)) return *b;

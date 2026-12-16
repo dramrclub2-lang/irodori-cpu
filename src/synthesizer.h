@@ -65,6 +65,7 @@ struct Request {
     LengthOptions length;
     std::optional<Guidance> guidance;  // none for the model's own; only RF takes guidance
     std::optional<TailCut> tail;       // none for the model's own
+    std::string decoder = kOwnDecoder;  // the codec's (codec_decoder), one of the synthesizer's decoders()
     /** The sampler's noise [frames, 32] and, in noise mode, the speaker's draw, instead of the seed's (for checks). */
     std::vector<float> noise, speaker_draw;
     /** May be called on any thread. Once true, stop the request and discard its remaining samples. */
@@ -117,12 +118,16 @@ public:
      * joined, and attends to the prefix encoder's states of the most recent preceding speech that fits the training clip
      * with the new; the codec decodes the new latent after the last second of that speech, which it leaves out of the
      * audio. The first continuation builds the codec's encoder, the prefix encoder and the DiT's projections of the
-     * prefix, which are kept, or with low memory freed after the request.
+     * prefix, which are kept, or with low memory freed after the request; the first request of a distilled decoder
+     * builds that decoder in the same way.
      */
     Result synthesize(const Request & r, const Voice & voice, const Audio & send = nullptr);
 
     /** Whether the model continues preceding speech (irodori-tts.prefix_condition). */
     bool continues() const { return continues_; }
+
+    /** The decoders of the codec that a request chooses from, its own first (codec_decoders()). */
+    const std::vector<std::string> & decoders() const { return decoders_; }
 
     bool low_memory() const { return low_memory_; }
     int sample_rate() const { return sample_rate_; }
@@ -153,6 +158,9 @@ private:
      */
     std::vector<float> encode_history(const Preceding & preceding, const std::function<int64_t(int64_t total)> & last, int64_t & total);
 
+    /** The decoder `name`, built where this synthesizer does not hold it yet. */
+    Codec & codec(const std::string & name);
+
     const Gguf & m_;
     const Kernels & k_;
     const Kernels dit_k_, codec_k_;
@@ -165,6 +173,8 @@ private:
     std::optional<Dit> dit_;
     std::optional<Sampler> sampler_;
     std::optional<Codec> codec_;
+    std::vector<std::string> decoders_;
+    std::map<std::string, Codec> distilled_;  // those asked for so far, each lane's its own
     SamplerConfig sampler_config_;
     LengthLimits length_limits_;
     int sample_rate_ = 0, codec_hop_ = 0;
