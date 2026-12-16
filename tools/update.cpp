@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -11,6 +12,10 @@
 #include "release-keys.h"
 #include "release.h"
 #include "version.h"
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -49,11 +54,29 @@ std::string latest() {
     return version;
 }
 
+// This binary's path, its links resolved. macOS has no /proc, and update there refused an install.sh install as put
+// elsewhere (2026-12-16).
+fs::path executable(std::error_code & e) {
+#ifdef __APPLE__
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) != 0) {
+        e = std::make_error_code(std::errc::no_such_file_or_directory);
+        return {};
+    }
+    path.resize(std::strlen(path.c_str()));
+    return fs::canonical(path, e);
+#else
+    return fs::canonical("/proc/self/exe", e);
+#endif
+}
+
 // The installer's folder of this binary, ~/.local/share/irodori-cpu/<version>/, or empty when it was put elsewhere.
 fs::path installed_root() {
     const char * home = std::getenv("HOME");
     std::error_code e;
-    const fs::path self = fs::canonical("/proc/self/exe", e);
+    const fs::path self = executable(e);
     if (!home || e) return {};
     const fs::path root = fs::weakly_canonical(fs::path(home) / ".local" / "share" / "irodori-cpu", e);
     return self.parent_path().parent_path() == root ? root : fs::path();
@@ -72,8 +95,12 @@ int update(int argc, char ** argv) {
     }
     const std::string newest = latest();
     const std::string current = IRODORI_CPU_VERSION;
-    if (numbers(newest) <= numbers(current)) {
+    if (numbers(newest) == numbers(current)) {
         std::fprintf(stderr, "irodori-cpu %s is the latest release\n", current.c_str());
+        return 0;
+    }
+    if (numbers(newest) < numbers(current)) {
+        std::fprintf(stderr, "irodori-cpu %s is newer than the latest release, %s; nothing to update\n", current.c_str(), newest.c_str());
         return 0;
     }
     if (check) {
