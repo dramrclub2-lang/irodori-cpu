@@ -1,5 +1,5 @@
 // Checks the MP3 and AAC-LC encoders against external decoders (ffmpeg, plus lame --decode and AudioToolbox aac_at
-// where available): DSP/table invariants, chunk-size invariance (1, 7, 1152, 4096 vs whole write), synthetic signals
+// where available): DSP/table invariants, chunk-size invariance, synthetic signals
 // (silence, sine sweep, clicks), real speech WAVs (resampled to 48 kHz if needed), additional sample rates, and
 // single-threaded encoding speed.
 //
@@ -184,6 +184,43 @@ bool check_mp3_stream(const std::vector<float> & sig) {
     return true;
 }
 
+bool check_aac_stream(const std::vector<float> & sig) {
+    for (int br : {64, 96, 128}) {
+        const auto whole = encode_with_chunk<AacEncoder>(sig, kRate, br, sig.size());
+        for (size_t chunk : {1ul, 7ul, 1024ul, 1152ul, 4096ul}) {
+            AacEncoder encoder(kRate, br);
+            std::string bytes;
+            size_t pos = 0, frames = 0;
+            auto consume = [&] {
+                if (whole.compare(pos, bytes.size(), bytes) != 0) return false;
+                pos += bytes.size();
+                for (size_t i = 0; i < bytes.size(); ++frames) {
+                    const auto * p = reinterpret_cast<const unsigned char *>(bytes.data() + i);
+                    if (bytes.size() - i < 7 || p[0] != 0xff || (p[1] & 0xf6) != 0xf0) return false;
+                    const int profile = (p[2] >> 6) + 1;
+                    const int rate_index = (p[2] >> 2) & 15;
+                    const int channels = ((p[2] & 1) << 2) | (p[3] >> 6);
+                    if (profile != 2 || rate_index != 3 || channels != 1 || (p[6] & 3) != 0) return false;
+                    const size_t header = (p[1] & 1) ? 7 : 9;
+                    const size_t length = ((p[3] & 3) << 11) | (p[4] << 3) | (p[5] >> 5);
+                    if (length <= header || length > bytes.size() - i || length - header > 6144 / 8) return false;
+                    i += length;
+                }
+                bytes.clear();
+                return true;
+            };
+            for (size_t i = 0; i < sig.size(); i += chunk) {
+                encoder.write(sig.data() + i, std::min(chunk, sig.size() - i), bytes);
+                if (!bytes.empty() && !consume()) return false;
+            }
+            if (sig.size() >= kRate && !frames) return false;
+            encoder.finish(bytes);
+            if (!consume() || pos != whole.size() || frames * 1024 < sig.size() + 1024) return false;
+        }
+    }
+    return true;
+}
+
 bool check_chunk_invariance(const std::vector<float> & sig) {
     bool ok = check_mp3_stream(sig);
     for (size_t n : {1ul, 575ul, 576ul, 577ul, 1151ul, 1152ul, 1153ul}) {
@@ -191,12 +228,15 @@ bool check_chunk_invariance(const std::vector<float> & sig) {
         burst.back() = 0.5f;
         ok = check_mp3_stream(burst) && ok;
     }
-    const std::string aac_whole = encode_with_chunk<AacEncoder>(sig, kRate, AacEncoder::kDefaultBitrateKbps, sig.size());
-    for (size_t ch : {1ul, 7ul, 1152ul, 4096ul}) {
-        if (encode_with_chunk<AacEncoder>(sig, kRate, AacEncoder::kDefaultBitrateKbps, ch) != aac_whole) {
-            std::printf("AAC chunk=%zu differs from whole write  FAIL\n", ch);
-            ok = false;
-        }
+    bool aac_ok = check_aac_stream(sig) && check_aac_stream(std::vector<float>(4097));
+    for (size_t n : {1ul, 7ul, 1023ul, 1024ul, 1025ul, 2047ul, 2048ul, 2049ul}) {
+        std::vector<float> burst(n);
+        burst.back() = 0.5f;
+        aac_ok = check_aac_stream(burst) && aac_ok;
+    }
+    if (!aac_ok) {
+        std::printf("AAC write split a frame, changed bytes, or lost samples  FAIL\n");
+        ok = false;
     }
     // Empty input must produce zero bytes and not throw.
     {
@@ -210,7 +250,7 @@ bool check_chunk_invariance(const std::vector<float> & sig) {
             ok = false;
         }
     }
-    if (ok) std::printf("chunk invariance (1, 7, 1152, 4096 vs whole): ok\n");
+    if (ok) std::printf("chunk invariance (1, 7, one frame, 4096 vs whole): ok\n");
     return ok;
 }
 
@@ -417,7 +457,7 @@ int main(int argc, char ** argv) {
                     run_mp3_case(sp.name, sp.samples, b.bitrate_kbps, b.snr_db, b.seg_snr_db, {}, alt && b.bitrate_kbps == 128);
                 }
                 for (const auto & b : kAacSpeechBounds) {
-                    run_aac_case(sp.name, sp.samples, b.bitrate_kbps, b.snr_db, b.seg_snr_db, {}, alt && b.bitrate_kbps == 96);
+                    run_aac_case(sp.name, sp.samples, b.bitrate_kbps, b.snr_db, b.seg_snr_db, {}, alt);
                 }
             }
         }
