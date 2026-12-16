@@ -296,6 +296,8 @@ bool check_attention(const Kernels & fast, const Kernels & plain) {
 }  // namespace
 
 int main() {
+    // A line at a time, so that a kernel this CPU cannot run shows where it stopped.
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
     bool ok = true, compared = false;
     std::normal_distribution<float> unit(0.0f, 1.0f);
     for (const KernelSet & set : kernel_sets()) {
@@ -328,7 +330,15 @@ int main() {
                 std::printf("tanh %s SNR %.1f dB\n", pass ? "ok" : "FAILED", dt);
             }
             if (p == Precision::F32) ok = check_dit_ops(fast, plain) && ok;
-            if (p == Precision::F32) ok = check_attention(fast, plain) && check_attention_bf16(fast, plain) && ok;
+            if (p == Precision::F32) {
+                ok = check_attention(fast, plain) && ok;
+                std::string bf16_note;
+                if (set.fit(Precisions{p, p, Precision::BF16}, bf16_note) == Fit::Runs) {
+                    ok = check_attention_bf16(fast, plain) && ok;
+                } else {
+                    std::printf("attention bf16 not run here: %s\n", bf16_note.c_str());
+                }
+            }
             ok = check_spectral(fast, plain, p) && ok;
             if (p == Precision::F32) {
                 // Compact Format::Q8_0 linear layers: full tiles, tail tiles, out=1 (run_rows_out1), R=1, R=4, R=12, and linear_group.
