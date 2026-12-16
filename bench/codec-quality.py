@@ -133,10 +133,15 @@ def visqol_batch(binary, pairs):
             w = csv.writer(f)
             w.writerow(["reference", "degraded"])
             w.writerows(pairs)
-        subprocess.run([binary, "--batch_input_csv", batch, "--results_csv", results],
-                       stdout=subprocess.DEVNULL, check=True)
+        out = subprocess.run([binary, "--batch_input_csv", batch, "--results_csv", results],
+                             capture_output=True, text=True)
+        if out.returncode or not os.path.isfile(results):
+            sys.exit(f"ViSQOL batch failed: {out.stdout[-300:]} {out.stderr[-300:]}")
         with open(results, newline="") as f:
-            scores = {(r["reference"], r["degraded"]): float(r["moslqo"]) for r in csv.DictReader(f)}
+            rows = list(csv.DictReader(f))
+        scores = {(r["reference"], r["degraded"]): float(r["moslqo"]) for r in rows}
+        if len(rows) != len(pairs) or scores.keys() != set(pairs):
+            sys.exit(f"ViSQOL did not return one score for each of the {len(pairs)} pairs")
         return [scores[pair] for pair in pairs]
 
 
@@ -183,11 +188,9 @@ def main():
                 deg_wav = os.path.join(folder, f"{stem}-{name}-{kbps}.wav")
                 write_wav(deg_wav, degraded)
                 pairs.append((os.path.abspath(f), os.path.abspath(deg_wav)))
-                scores.append({"file": stem, "snr": snr(reference, degraded), "pesq": pesq_wb(f, deg_wav, folder),
-                               "visqol": None})
-            v_scores = visqol_batch(a.visqol, pairs)
-            for s, v in zip(scores, v_scores):
-                s["visqol"] = v
+                scores.append({"file": stem, "snr": snr(reference, degraded), "pesq": pesq_wb(f, deg_wav, folder)})
+            for score, value in zip(scores, visqol_batch(a.visqol, pairs)):
+                score["visqol"] = value
             row = {"encoder": name, "kbps": kbps, "actual_kbps": nbytes * 8 / seconds / 1000,
                    "speed": seconds / took if took else None, "files": scores}
             for k in ("visqol", "pesq", "snr"):
