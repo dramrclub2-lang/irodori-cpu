@@ -1332,6 +1332,8 @@ On main before the encoders were reworked (5374c2d, 2026-12-16), the means over 
 | Opus 64 kbps | 4.583 / 4.492 (67.4 kbps spent) | libopus 4.633 / 4.453 (70.9 kbps), CBR 4.592 / 4.357 |
 | MP3 64 kbps | 4.162 / 4.263 | lame 4.234 / 4.424 |
 | MP3 128 kbps | 4.624 / 4.593 | lame 4.599 / 4.567 |
+| AAC 64 kbps | 4.056 / 4.153 | AudioToolbox 4.401 / 4.363 (66.9 kbps), ffmpeg's aac 4.458 / 4.110 (67.3) |
+| AAC 96 kbps | 4.300 / 4.478 | AudioToolbox 4.647 / 4.526 (99.1 kbps), ffmpeg's aac 4.615 / 4.286 (102.3) |
 
 The MP3 encoder was then reworked (Astra's branch, d2ba1d7 to c86281f): its noise shaped from each granule's MDCT
 envelope instead of a psychoacoustic model's iterations and four FFTs, a lowpass at 16.8, 20.5 and 20.5 kHz for 64, 96
