@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
 
 namespace irodori::audio::silk {
 
@@ -82,8 +81,13 @@ constexpr int reach = max_lag + 12;
 // The signal less its short-term prediction, from `reach` samples before the frame to its end.
 std::array<float, reach + frame> whiten(const float * x) {
     constexpr int length = past - 160 + frame + ahead;
-    std::vector<float> w(length);
-    for (int i = 0; i < length; ++i) w[i] = x[i - past + 160] * float(std::sin(pi * (i + 0.5) / length));
+    static const auto window = [] {
+        std::array<float, length> w;
+        for (int i = 0; i < length; ++i) w[i] = float(std::sin(pi * (i + 0.5) / length));
+        return w;
+    }();
+    std::array<float, length> w;
+    for (int i = 0; i < length; ++i) w[i] = x[i - past + 160] * window[i];
     std::array<double, order + 1> r;
     for (int k = 0; k <= order; ++k) r[k] = dot(w.data(), w.data() + k, length - k);
     r[0] = r[0] * 1.001 + 1;
@@ -97,10 +101,12 @@ std::array<float, reach + frame> whiten(const float * x) {
     return out;
 }
 
-}  // namespace
+struct Pitch {
+    float strength = 0;  // The correlation with the last period, 0 to 1.
+    int lag = min_lag, contour = 0;
+};
 
-Pitch find_pitch(const float * x) {
-    const auto r = whiten(x);
+Pitch find_pitch(const std::array<float, reach + frame> & r) {
     // By the lag of each subframe, held at its limits past them.
     constexpr int margin = 9, lags = max_lag - min_lag + 1;
     std::array<std::array<float, lags + 2 * margin>, subframes> product, energy;
@@ -127,32 +133,49 @@ Pitch find_pitch(const float * x) {
         return b;
     }();
     Pitch best;
-    float highest = -1;
+    // The penalties are at most 0.03 log2(9) + 0.005 * 8. A lower score cannot pass the 0.4 voicing threshold.
+    float highest = 0.25f;
     for (int c = 0; c < 34; ++c) {
-        std::array<float, lags> p{}, e;
-        e.fill(own);
-        for (int k = 0; k < subframes; ++k) {
-            const float * products = &product[k][margin + contours[c][k]];
-            const float * energies = &energy[k][margin + contours[c][k]];
-            for (int i = 0; i < lags; ++i) {
-                p[i] += products[i];
-                e[i] += own * energies[i];
-            }
-        }
         const float rare = 0.005f * cost(contour_index, c);
-        for (int i = 0; i < lags - 1; ++i) {
-            const float strength = p[i] / std::sqrt(e[i]), score = strength - bias[i] - rare;
-            if (score > highest) {
-                highest = score;
-                best = {strength, min_lag + i, c};
+        // Compare squared correlations in blocks. Leave room for rounding at the cutoff, then score survivors in order.
+        constexpr int block = 16;
+        static_assert((lags - 1) % block == 0);
+        for (int i = 0; i < lags - 1; i += block) {
+            float p[block], e[block];
+            int possible = 0;
+            for (int j = 0; j < block; ++j) {
+                float sum = 0, power = own;
+                for (int k = 0; k < subframes; ++k) {
+                    const int t = margin + contours[c][k] + i + j;
+                    sum += product[k][t];
+                    power += own * energy[k][t];
+                }
+                p[j] = sum;
+                e[j] = power;
+                const float limit = highest + bias[i + j] + rare - 1e-5f;
+                possible |= (std::max(sum, 0.0f) * sum > limit * limit * power) << j;
+            }
+            for (; possible; possible &= possible - 1) {
+                const int j = __builtin_ctz(possible);
+                const float strength = p[j] / std::sqrt(e[j]), score = strength - bias[i + j] - rare;
+                if (score > highest) {
+                    highest = score;
+                    best = {strength, min_lag + i + j, c};
+                }
             }
         }
     }
     return best;
 }
 
-float find_taps(const float * x, Frame & f, const std::array<float, subframes> & noise) {
+}  // namespace
+
+bool find_pitch(const float * x, Frame & f, const std::array<float, subframes> & noise) {
     const auto r = whiten(x);
+    const Pitch pitch = find_pitch(r);
+    if (pitch.strength <= 0.4f) return false;
+    f.lag = pitch.lag;
+    f.contour = pitch.contour;
     std::array<std::array<float, 56>, subframes> bits;
     float without = 0;
     for (int k = 0; k < subframes; ++k) {
@@ -197,7 +220,7 @@ float find_taps(const float * x, Frame & f, const std::array<float, subframes> &
             f.taps = chosen;
         }
     }
-    return without - least - cost(lag_high, (f.lag - min_lag) >> 3) - 3 - cost(contour_index, f.contour) - 1;
+    return without - least - cost(lag_high, (f.lag - min_lag) >> 3) - 3 - cost(contour_index, f.contour) - 1 > 0;
 }
 
 namespace {
@@ -209,10 +232,12 @@ Segments unpitched(const float * x, const Frame & f) {
     Segments s;
     for (int k = 0; k < subframes; ++k) {
         const float * now = x + k * subframe - order;
-        for (int i = 0; i < order + subframe; ++i) {
-            s[k][i] = now[i];
-            if (!f.voiced) continue;
-            for (int j = 0; j < 5; ++j) s[k][i] -= f.taps_of(k)[j] / 128.0f * now[i - f.lag_of(k) + 2 - j];
+        std::copy_n(now, order + subframe, s[k].begin());
+        if (!f.voiced) continue;
+        const float * then = now - f.lag_of(k) + 2;
+        for (int j = 0; j < 5; ++j) {
+            const float tap = f.taps_of(k)[j] / 128.0f;
+            for (int i = 0; i < order + subframe; ++i) s[k][i] -= tap * then[i - j];
         }
     }
     return s;

@@ -84,13 +84,8 @@ struct Shape {
 // Each 1 of fineness halves the noise's level.
 Shape find_shape(const float * center, float fineness);
 
-struct Pitch {
-    float strength = 0;  // The correlation with the last period, 0 to 1.
-    int lag = min_lag, contour = 0;
-};
-Pitch find_pitch(const float * x);
-// Filters over the last pitch period by the residual's correlations; returns the bits they save.
-float find_taps(const float * x, Frame & f, const std::array<float, subframes> & noise);
+// True if the pitch filters save bits.
+bool find_pitch(const float * x, Frame & f, const std::array<float, subframes> & noise);
 void find_envelope(const float * x, const std::array<Shape, subframes> & shapes, const Lsf * before, Frame & f);
 
 // opus-silk-quant.cpp. The decoder's output and the noise so far.

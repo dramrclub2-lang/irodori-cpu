@@ -38,18 +38,11 @@ void Encoder::encode(Range & range, const float * x, float fineness) {
         levels[k] = shapes[k].level;
     }
     Frame f;
-    const Pitch pitch = find_pitch(x);
-    if (pitch.strength > 0.4f) {
-        f.lag = pitch.lag;
-        f.contour = pitch.contour;
-        // On a steady tone the filters repeat each other, and the decoder's roundings would grow past the signal within
-        // ten frames. Speech stays under 2.3 octaves (4,800 frames, 2026-12-16).
-        f.voiced = find_taps(x, f, levels) > 0;
-        if (!f.voiced) growth_.fill(0);
-        if (f.voiced && !settles(f)) f.voiced = false;
-    } else {
-        growth_.fill(0);
-    }
+    f.voiced = find_pitch(x, f, levels);
+    // On a steady tone the filters repeat each other, and the decoder's roundings would grow past the signal within
+    // ten frames. Speech stays under 2.3 octaves (4,800 frames, 2026-12-16).
+    if (!f.voiced) growth_.fill(0);
+    else if (!settles(f)) f.voiced = false;
 
     find_envelope(x, shapes, started_ ? &lsf_ : nullptr, f);
     // The decoder adds an offset to every sample, which only the lowest gain keeps under a 16-bit step in silence.
