@@ -1106,6 +1106,13 @@ the development machine (booted 2026-12-16 06:34 UTC, steal 0%) the merged main 
 speed (RTFx 10.72 to 10.76 against 10.73 to 10.74, `taskset -c 0,1`, 2 threads, 3 rounds alternately); worker-check
 passed there, on the Zen 3 and on Sapphire Rapids with `amx`, and serve-check on the development machine.
 
+CI's Linux x64 archive of d1776bd then ran on the Zen 3 as a user meets it (booted 2026-12-16 07:05 UTC, steal 0%):
+`avx2` chosen, plain with `IRODORI_KERNELS=plain`, `tests/say-snr.py` 81.6 dB at f32, worker-check and serve-check
+passed, and install.sh installed 0.1.7 into a fresh HOME. `bench/release-runs.py` against 0.1.7's release, `taskset -c
+0,1`, 2 threads, v5-Small-MF's Q8_0 file at int8 in a voice file (144.7 s of speech), 2 rounds: 0.1.7, on the plain
+kernels there, at RTFx 0.121 (its first audio after 51.6 s, the peak 1,457 MiB), the archive at 2.062 and 2.061 (1.95 s,
+891 MiB).
+
 ### The ARM sets (ROADMAP.md 1)
 
 The ARM version's four sets (Machines, above) were written on an Apple M5 (4 performance and 6 efficiency cores, SME2)
