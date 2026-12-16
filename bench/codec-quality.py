@@ -11,11 +11,11 @@ for mp3 libmp3lame at a constant bitrate, for aac Apple's AudioToolbox (aac_at) 
 """
 import argparse
 import array
+import csv
 import glob
 import json
 import math
 import os
-import re
 import statistics
 import subprocess
 import sys
@@ -123,14 +123,21 @@ def pesq_wb(ref_path, deg_path, folder):
     return float(pesq(16000, numpy.array(r16[:n]), numpy.array(d16[:n]), "wb"))
 
 
-def visqol(binary, ref_path, deg_path):
+def visqol_batch(binary, pairs):
     if not binary:
-        return None
-    out = subprocess.run([binary, "--reference_file", ref_path, "--degraded_file", deg_path], capture_output=True, text=True)
-    m = re.search(r"MOS-LQO:\s*([\d.]+)", out.stdout + out.stderr)
-    if not m:
-        sys.exit(f"ViSQOL gave no score for {deg_path}: {out.stdout[-300:]} {out.stderr[-300:]}")
-    return float(m.group(1))
+        return [None] * len(pairs)
+    with tempfile.TemporaryDirectory() as tmp:
+        batch = os.path.join(tmp, "pairs.csv")
+        results = os.path.join(tmp, "results.csv")
+        with open(batch, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["reference", "degraded"])
+            w.writerows(pairs)
+        subprocess.run([binary, "--batch_input_csv", batch, "--results_csv", results],
+                       stdout=subprocess.DEVNULL, check=True)
+        with open(results, newline="") as f:
+            scores = {(r["reference"], r["degraded"]): float(r["moslqo"]) for r in csv.DictReader(f)}
+        return [scores[pair] for pair in pairs]
 
 
 def main():
@@ -155,7 +162,7 @@ def main():
     results = []
     for kbps in [int(k) for k in a.kbps.split(",")]:
         for name, args, suffix in encoders:
-            scores, seconds, nbytes, took = [], 0.0, 0, 0.0
+            scores, pairs, seconds, nbytes, took = [], [], 0.0, 0, 0.0
             for f in files:
                 stem = os.path.splitext(os.path.basename(f))[0]
                 reference = read_wav(f)
@@ -175,8 +182,12 @@ def main():
                 degraded = aligned(reference, decode(out))
                 deg_wav = os.path.join(folder, f"{stem}-{name}-{kbps}.wav")
                 write_wav(deg_wav, degraded)
+                pairs.append((os.path.abspath(f), os.path.abspath(deg_wav)))
                 scores.append({"file": stem, "snr": snr(reference, degraded), "pesq": pesq_wb(f, deg_wav, folder),
-                               "visqol": visqol(a.visqol, f, deg_wav)})
+                               "visqol": None})
+            v_scores = visqol_batch(a.visqol, pairs)
+            for s, v in zip(scores, v_scores):
+                s["visqol"] = v
             row = {"encoder": name, "kbps": kbps, "actual_kbps": nbytes * 8 / seconds / 1000,
                    "speed": seconds / took if took else None, "files": scores}
             for k in ("visqol", "pesq", "snr"):
