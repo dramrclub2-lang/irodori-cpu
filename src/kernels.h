@@ -195,10 +195,24 @@ struct Kernels {
 
 const Kernels & plain_kernels();
 
+/** Whether a CPU runs a set: every part, not its base instructions, or its base but not what a part needs. */
+enum class Fit { Runs, LacksSet, LacksPart };
+
+/** A set of kernels this build has, for one ISA's instructions. */
+struct KernelSet {
+    const char * name;
+    /** How this CPU fits the set at `p`; `note` says what it has that the set uses, or what it lacks. */
+    Fit (*fit)(const Precisions & p, std::string & note);
+    const Kernels & (*kernels)();
+};
+
+/** Every set this build has, the fastest first; the plain one, which runs anywhere, last. */
+const std::vector<KernelSet> & kernel_sets();
+
 /**
- * The fastest set this CPU runs every part of `p` on, chosen once; `why` says which and why. A CPU with AVX-512 but
- * without an instruction a part needs (AVX512_BF16, AVX512_VNNI) is refused rather than run slower. Its products run at
- * the DiT's precision; kernels_at() gives each part its own.
+ * The fastest set this CPU runs every part of `p` on, or the one IRODORI_KERNELS names; `why` says which and why. A CPU
+ * that has a set's base instructions but not what a part needs (AVX512_BF16, AVX512_VNNI) is refused rather than run on
+ * the plain kernels. Its products run at the DiT's precision; kernels_at() gives each part its own.
  */
 Kernels select_kernels(const Precisions & p, const char ** why = nullptr);
 
@@ -208,10 +222,7 @@ Kernels kernels_at(const Kernels & set, Precision products, Precision attention 
 /** What IRODORI_PRECISION names, in the form --precision takes; f32 when unset. */
 Precisions precisions_from_env();
 
-/**
- * The set the checks run: the plain one when IRODORI_KERNELS=plain, the fastest otherwise, at the DiT's precision and
- * attention IRODORI_PRECISION names.
- */
+/** The set the checks run, select_kernels()'s, at the DiT's precision and attention IRODORI_PRECISION names. */
 Kernels kernels_from_env(const char ** why = nullptr);
 
 void set_threads(int n);

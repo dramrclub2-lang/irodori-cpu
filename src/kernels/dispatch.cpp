@@ -67,32 +67,86 @@ std::string precisions_name(const Precisions & p) {
     return s;
 }
 
-Kernels select_kernels(const Precisions & p, const char ** why) {
-    Kernels k = plain_kernels();
-    const bool bf16 = p.dit == Precision::BF16 || p.codec == Precision::BF16 || p.attention == Precision::BF16;
-    const bool int8 = p.dit == Precision::Int8 || p.codec == Precision::Int8;
+namespace {
+
+[[maybe_unused]] bool uses(const Precisions & p, Precision q) { return p.dit == q || p.codec == q || p.attention == q; }
+
+Fit plain_fit(const Precisions &, std::string & note) {
+    note = "it runs anywhere";
+    return Fit::Runs;
+}
+
 #if defined(__x86_64__)
+Fit avx512_fit(const Precisions & p, std::string & note) {
     __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl")) {
-        if (bf16 && !__builtin_cpu_supports("avx512bf16")) {
-            throw std::runtime_error("--precision bf16 runs on AVX512_BF16, which this CPU lacks; run f32 or int8");
-        }
-        if (int8 && !__builtin_cpu_supports("avx512vnni")) {
-            throw std::runtime_error("--precision int8 runs on AVX512_VNNI, which this CPU lacks; run f32 or bf16");
-        }
-        if (why) *why = bf16 && int8 ? "the CPU has AVX-512F, BW, VL, BF16 and VNNI"
-                        : bf16       ? "the CPU has AVX-512F, BW, VL and BF16"
-                        : int8       ? "the CPU has AVX-512F, BW, VL and VNNI"
-                                     : "the CPU has AVX-512F, BW and VL";
-        k = avx512_kernels();
-    } else if (why) {
-        *why = "the CPU lacks AVX-512F, BW or VL, so the plain kernels run, far slower";
+    if (!__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw") || !__builtin_cpu_supports("avx512vl")) {
+        note = "the CPU lacks AVX-512F, BW or VL";
+        return Fit::LacksSet;
     }
-#else
-    (void) bf16;
-    (void) int8;
-    if (why) *why = "no kernels for this ISA yet, so the plain kernels run, far slower";
+    const bool bf16 = uses(p, Precision::BF16), int8 = uses(p, Precision::Int8);
+    if (bf16 && !__builtin_cpu_supports("avx512bf16")) {
+        note = "bf16 runs on AVX512_BF16, which this CPU lacks; run f32 or int8";
+        return Fit::LacksPart;
+    }
+    if (int8 && !__builtin_cpu_supports("avx512vnni")) {
+        note = "int8 runs on AVX512_VNNI, which this CPU lacks; run f32 or bf16";
+        return Fit::LacksPart;
+    }
+    note = bf16 && int8 ? "the CPU has AVX-512F, BW, VL, BF16 and VNNI"
+         : bf16         ? "the CPU has AVX-512F, BW, VL and BF16"
+         : int8         ? "the CPU has AVX-512F, BW, VL and VNNI"
+                        : "the CPU has AVX-512F, BW and VL";
+    return Fit::Runs;
+}
 #endif
+
+}  // namespace
+
+const std::vector<KernelSet> & kernel_sets() {
+    static const std::vector<KernelSet> sets = {
+#if defined(__x86_64__)
+        {"avx512", avx512_fit, avx512_kernels},
+#endif
+        {"plain", plain_fit, plain_kernels},
+    };
+    return sets;
+}
+
+Kernels select_kernels(const Precisions & p, const char ** why) {
+    // why points into this, which lives as long as the process; a set is chosen once for a run.
+    static std::string message;
+    const KernelSet * chosen = nullptr;
+    std::string note;
+    if (const char * forced = std::getenv("IRODORI_KERNELS")) {
+        std::string names;
+        for (const KernelSet & s : kernel_sets()) {
+            names += names.empty() ? s.name : std::string(", ") + s.name;
+            if (std::string(s.name) == forced) chosen = &s;
+        }
+        if (!chosen) throw std::runtime_error(std::string("IRODORI_KERNELS names ") + forced + ", which this build lacks; it has " + names);
+        if (chosen->fit(p, note) != Fit::Runs) throw std::runtime_error(std::string("IRODORI_KERNELS=") + forced + ": " + note);
+        message = std::string("IRODORI_KERNELS=") + forced;
+    } else {
+        std::string lacks_set, lacks_part;
+        for (const KernelSet & s : kernel_sets()) {
+            const Fit fit = s.fit(p, note);
+            if (fit == Fit::Runs) {
+                chosen = &s;
+                break;
+            }
+            std::string & first = fit == Fit::LacksSet ? lacks_set : lacks_part;
+            if (first.empty()) first = note;
+        }
+        if (chosen == &kernel_sets().back()) {
+            if (!lacks_part.empty()) throw std::runtime_error("--precision " + precisions_name(p) + ": " + lacks_part);
+            message = lacks_set.empty() ? "no kernels for this ISA yet, so the plain kernels run, far slower"
+                                        : lacks_set + ", so the plain kernels run, far slower";
+        } else {
+            message = note;
+        }
+    }
+    if (why) *why = message.c_str();
+    Kernels k = chosen->kernels();
     k.precision = p.dit;
     return k;
 }
@@ -110,12 +164,7 @@ Precisions precisions_from_env() {
 }
 
 Kernels kernels_from_env(const char ** why) {
-    const char * forced = std::getenv("IRODORI_KERNELS");
     const Precisions p = precisions_from_env();
-    if (forced && std::string(forced) == "plain") {
-        if (why) *why = "IRODORI_KERNELS=plain";
-        return kernels_at(plain_kernels(), p.dit, p.attention);
-    }
     return kernels_at(select_kernels(p, why), p.dit, p.attention);
 }
 
