@@ -1,5 +1,5 @@
-// The x86 kernels with AVX-512F, BW and VL, and BF16 and VNNI for those precisions: the set both of Muse's hosts (Zen 5
-// and Cooper Lake) have. The matrix products are in avx512-products.cpp; here the element-wise work and the attention.
+// Element-wise work and float32 attention for the AVX-512 family. Each set binds a pair of matrix products
+// and a BF16 attention kernel to the common operations.
 
 #include <immintrin.h>
 
@@ -347,7 +347,7 @@ Result bind(Args... args) {
 
 template <const Products & P>
 Kernels family(const char * name, decltype(Kernels::attention_bf16) bf16) {
-    return {name, Precision::F32, pack,
+    return {name, Precision::F32, P.int8_cols == kCols ? pack_amx : pack,
             bind<P, &Products::conv1d>, bind<P, &Products::conv1d_spectral>,
             bind<P, &Products::linear_group>, bind<P, &Products::conv_transpose>, snake,
             bind<P, &Products::snake_conv1d>, bind<P, &Products::snake_conv_transpose>,
@@ -361,7 +361,7 @@ constexpr Products native{run_vnni, run_bf16}, skx{run_skx_int8, run_skx_bf16}, 
 
 #if defined(__linux__)
 const Kernels & amx_kernels() {
-    static constexpr Products amx{run_amx, run_amx};
+    static constexpr Products amx{run_amx, run_amx, avx512::kCols};
     static const Kernels k = family<amx>("amx", avx512::native_attention);
     return k;
 }

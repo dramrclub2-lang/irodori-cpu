@@ -137,7 +137,7 @@ void spectral_rows(const Products & products, const Packed * bins, int64_t c, in
     for (int b = 0; b < kBins; b++) {
         Product q{y + at_rows[b] * c, c, rows[b], &bins[b], zero_bias.data(), bins[b].format == Format::Int8 ? scales + at_rows[b] : nullptr,
                   {{u8 + at_u8[b], 0, 0, rows[b], 0}}, 1};
-        products.run_rows(q, 0, rows[b], 0, output_tiles(bins[b]), zeros.data(), &zero_scale);
+        products.run_rows(q, 0, rows[b], 0, products.output_tiles(bins[b]), zeros.data(), &zero_scale);
     }
     for (int64_t j = 0; j < nb; j++) {
         const int64_t outputs = std::min<int64_t>(kStep, s1 - s0 - j * kStep);

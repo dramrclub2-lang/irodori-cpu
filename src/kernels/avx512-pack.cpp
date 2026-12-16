@@ -322,23 +322,23 @@ void release_pack_scratch() {
  *   Q8_0: [tile][in / 32] of Q8Panel (32 F16 scales then [32][32] int8 weights), k = 1 alone;
  *   BF16: [tap][tile][in / 2][32][2], an input pair per 32-bit lane as vdpbf16ps takes it, `in` made even;
  *   int8: [tap][tile][in / 4][48][4], four inputs per lane as vpdpbusd takes them, `in` padded with zeros to whole
- *   blocks, with a scale and -128 times the sum of the values for each [tap][tile][48].
+ *   blocks, with a scale and -128 times the sum of the values for each [tap][tile][48]. AMX takes 32 outputs instead.
  */
-void pack(const Source & w, Format format, Packed & p) {
+static void pack_columns(const Source & w, Format format, Packed & p, int64_t int8_cols) {
     p.format = format;
     p.in = w.in;
     p.out = w.out;
     p.k = w.k;
     if (format == Format::Q8_0) return pack_q8(w, p);
-    const int64_t col_tile = format == Format::Int8 ? kCols8 : kCols;
-    const int64_t ot = format == Format::Int8 ? tiles8(w.out) : tiles(w.out);
+    const int64_t col_tile = format == Format::Int8 ? int8_cols : kCols;
+    const int64_t ot = (w.out + col_tile - 1) / col_tile;
     const int64_t in = w.in, nb = blocks(in), in2 = even(in), padded = nb * kBlock;
     if (format == Format::F32 && w.type != DType::F32) throw std::logic_error("an F32 weight is packed from F32 alone");
     const int64_t bytes = format == Format::F32 ? in * 4 : format == Format::F16 ? in * 2 : format == Format::BF16 ? in2 * 2 : padded;
     const size_t panel_bytes = (size_t) (col_tile * bytes);
     p.store = allocate_pages<uint8_t>((size_t) (w.k * ot) * panel_bytes);
     if (format == Format::Int8) {
-        p.scales.assign((size_t) (w.k * ot * kCols8), 0.0f);
+        p.scales.assign((size_t) (w.k * ot * col_tile), 0.0f);
         p.sums.assign(p.scales.size(), 0);
     }
     // Each tile of output channels goes into a panel of its own, so the tiles are shared out to the threads, and each
@@ -381,13 +381,23 @@ void pack(const Source & w, Format format, Packed & p) {
             const float m = source_row_max(w, tap, first + o, t_stage_row.data());
             int32_t sum;
             const float scale = quantize_row(t_stage_row.data(), in, padded, m, t_stage_q.data() + o * padded, &sum);
-            p.scales[(size_t) (job * kCols8 + o)] = scale;
-            p.sums[(size_t) (job * kCols8 + o)] = -128 * sum;
+            p.scales[(size_t) (job * col_tile + o)] = scale;
+            p.sums[(size_t) (job * col_tile + o)] = -128 * sum;
         }
-        transpose_u32_panel<kCols8>(reinterpret_cast<const uint32_t *>(t_stage_q.data()), padded / 4, cols, padded / 4,
-                                   reinterpret_cast<uint32_t *>(panel));
+        const auto * src = reinterpret_cast<const uint32_t *>(t_stage_q.data());
+        auto * dst = reinterpret_cast<uint32_t *>(panel);
+        if (col_tile == kCols) transpose_u32_panel<kCols>(src, padded / 4, cols, padded / 4, dst);
+        else transpose_u32_panel<kCols8>(src, padded / 4, cols, padded / 4, dst);
     });
     p.values = p.store.get();
+}
+
+void pack(const Source & w, Format format, Packed & p) {
+    pack_columns(w, format, p, kCols8);
+}
+
+void pack_amx(const Source & w, Format format, Packed & p) {
+    pack_columns(w, format, p, w.out == 1 ? kCols8 : kCols);
 }
 
 }  // namespace avx512

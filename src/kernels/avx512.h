@@ -52,6 +52,7 @@ inline int64_t tiles8(int64_t out) { return (out + kCols8 - 1) / kCols8; }
 inline int64_t blocks(int64_t in) { return (in + kBlock - 1) / kBlock; }
 inline int64_t even(int64_t in) { return (in + 1) / 2 * 2; }
 
+void pack_amx(const Source & w, Format format, Packed & p);
 void pack(const Source & w, Format format, Packed & p);
 
 void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha, const float * inv_alpha);

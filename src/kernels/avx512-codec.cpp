@@ -101,7 +101,7 @@ void unit(const Products & products, const float * x, float * out, int64_t t, co
         }
         q1.y = t_unit_h.get(kChunk * mid);
         q1.y_from = r0;
-        products.run_rows(q1, r0, r0 + n, 0, output_tiles(w1), zeros.data(), &zero_scale);
+        products.run_rows(q1, r0, r0 + n, 0, products.output_tiles(w1), zeros.data(), &zero_scale);
 
         uint16_t * bf16 = w2.format == Format::BF16 ? t_unit_bf16.get(kChunk * even(mid)) : nullptr;
         uint8_t * u8 = w2.format == Format::Int8 ? t_unit_u8.get(kChunk * nb * kBlock) : nullptr;
@@ -118,7 +118,7 @@ void unit(const Products & products, const float * x, float * out, int64_t t, co
         const void * x2 = bf16 ? (const void *) bf16 : u8 ? (const void *) u8 : (const void *) snaked;
         float * a = t_unit_a.get(kChunk * c);
         Product q2{a, c, n, &w2, u.bias2, scales, {{x2, 0, 0, n, 0}}, 1};
-        products.run_rows(q2, 0, n, 0, output_tiles(w2), zeros.data(), &zero_scale);
+        products.run_rows(q2, 0, n, 0, products.output_tiles(w2), zeros.data(), &zero_scale);
         const float * xr = x + r0 * c;
         float * yr = out + r0 * c;
         if (!next) {

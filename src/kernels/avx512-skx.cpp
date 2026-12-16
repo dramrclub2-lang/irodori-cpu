@@ -32,12 +32,12 @@ struct Widen {
 };
 
 void run_skx_bf16(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin, int64_t t_end, const void * zeros,
-              const float * zero_scale) {
+                  const float * zero_scale) {
     bf16_rows<Widen>(p, r_begin, r_end, t_begin, t_end, zeros, zero_scale);
 }
 
 void skx_attention(const float * q, int64_t n_q, const KvSegment * segs, int n_segs, int64_t heads, int64_t head_dim,
-                      float scale, float * y) {
+                   float scale, float * y) {
     attention_bf16<Widen>(q, n_q, segs, n_segs, heads, head_dim, scale, y);
 }
 

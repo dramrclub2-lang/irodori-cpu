@@ -101,7 +101,7 @@ Fit avx512_skx_fit(const Precisions & p, std::string & note) {
         note = "the CPU lacks AVX-512F, BW or VL";
         return Fit::LacksSet;
     }
-    note = "AVX-512F, BW and VL";
+    note = "AVX-512F/BW/VL";
     if (uses(p, Precision::BF16)) note += ", bf16 widened for FMA";
     if (uses(p, Precision::Int8)) note += ", int8 with vpmaddubsw and vpmaddwd";
     return Fit::Runs;
@@ -113,7 +113,7 @@ Fit avx512_vnni_fit(const Precisions & p, std::string & note) {
         note = "the CPU lacks AVX512_VNNI";
         return Fit::LacksSet;
     }
-    note += " and VNNI";
+    note += ", VNNI";
     if (uses(p, Precision::BF16)) note += ", bf16 widened for FMA";
     return Fit::Runs;
 }
@@ -125,14 +125,14 @@ Fit avx512_fit(const Precisions & p, std::string & note) {
             note = "the CPU lacks AVX512_BF16";
             return Fit::LacksPart;
         }
-        note += " and BF16";
+        note += ", BF16";
     }
     if (uses(p, Precision::Int8)) {
         if (!__builtin_cpu_supports("avx512vnni")) {
             note = "the CPU lacks AVX512_VNNI";
             return Fit::LacksPart;
         }
-        note += " and VNNI";
+        note += ", VNNI";
     }
     return Fit::Runs;
 }
@@ -167,6 +167,7 @@ Fit amx_fit(const Precisions & p, std::string & note) {
         return Fit::LacksPart;
     }
     note = "AVX-512 for f32, attention and conv_out";
+    if (p.attention == Precision::BF16) note += ", AVX512_BF16 for attention";
     if (p.dit == Precision::Int8 || p.codec == Precision::Int8) note += ", AMX-INT8 for int8";
     if (p.dit == Precision::BF16 || p.codec == Precision::BF16) note += ", AMX-BF16 for bf16";
     return Fit::Runs;
