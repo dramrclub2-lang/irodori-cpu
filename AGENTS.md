@@ -1382,11 +1382,20 @@ ViSQOL / PESQ-WB and the kbps spent, the same in Fable's run and mine:
 opus-check decodes every stream with ffmpeg's decoder and with libopus, both without a warning on the M5 and on the
 development machine (GCC 11). Its SNR fell, as the encoder now spends its bits where they are heard (s03 at 64 kbps
 35.65 to 28.10 dB), and its bounds were set about 3 dB under the new minima. The speed fell where SILK runs: one thread
-of the development machine (2026-12-16, booted 06:59 UTC) encoded the 96.1 s in 1.48, 1.50, 1.53 and 0.39 s at 24, 32,
-48 and 64 kbps (65, 64, 63 and 246 times real time), where the old encoder ran at 300 to 370 times on the M5. ffmpeg's
-libopus there encoded 27.9 s of it in about 0.31 s at 24 and 32 kbps and 0.10 s at 64 (about 90 and 280 times, its
-reading of the WAV included). perf put SILK's quantizer, pitch search, envelope and LSF search at about two thirds of
-the time at 32 kbps.
+of the development machine (2026-12-16, booted 06:59 UTC, GCC 11) encoded the 96.1 s in 1.48, 1.50, 1.53 and 0.39 s at
+24, 32, 48 and 64 kbps, where ffmpeg's libopus took 1.03, 1.04, 1.06 and 0.36 s (`-threads 1 -application audio`, the
+raw samples read from a file, 3 rounds each); perf put SILK's quantizer, pitch search, envelope and LSF search at about
+two thirds of the time at 32 kbps.
+
+Astra's pass then (3fd031c to 972a4be): the CELT transform specialized for its two lengths, the Ogg checksum from a
+table, SILK's pitch contours screened by squared correlation with the whitened signal shared, its envelope costs bounded
+and the spectral roots bisected together, the strongest CELT pitch candidates refined from a half-rate search, the
+envelope search narrowed and the pulse paths updated in place, and CELT alone from 54 kbps where it was 56 (at 55 kbps
+ViSQOL 4.543 to 4.565, PESQ-WB 4.610 to 4.565). The first three commits gave the same bytes. The same machine took 0.88,
+0.89, 0.92 and 0.27 s (3 rounds each, GCC 11), 1.15 to 1.17 times libopus's speed at 24 to 48 kbps and 1.33 times at 64;
+on the M5 Astra measured 211, 208, 201 and 433 times real time against libopus's 153, 151, 146 and 339. The means moved
+by 0.003 at most: ViSQOL / PESQ-WB 4.444 / 4.423, 4.509 / 4.537, 4.536 / 4.598 and 4.621 / 4.549 at 24, 32, 48 and 64
+kbps, the same in Astra's run and mine, at the same rates spent but 32 kbps's 32.5.
 
 ### Open questions
 

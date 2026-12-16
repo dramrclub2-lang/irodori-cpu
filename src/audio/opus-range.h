@@ -39,7 +39,7 @@ inline float dot(const float * a, const float * b, int n) {
     float sum[16] = {};
     int i = 0;
     for (; i + 16 <= n; i += 16) for (int j = 0; j < 16; ++j) sum[j] += a[i + j] * b[i + j];
-    for (; i < n; ++i) sum[i % 16] += a[i] * b[i];
+    for (int j = 0; i + j < n; ++j) sum[j] += a[i + j] * b[i + j];
     for (int j = 8; j; j /= 2) for (int k = 0; k < j; ++k) sum[k] += sum[k + j];
     return sum[0];
 }
