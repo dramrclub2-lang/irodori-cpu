@@ -50,6 +50,9 @@ jobs:
           # What update checks a release with, on test keys and fake releases.
           build/signature-check tests/data/signature
           build/update-check tests/data/signature
+      # A function the other code shares holds no kernel set's instructions, which stopped 0.1.8 on a CPU without them.
+      - name: Check that each set's instructions stay in its kernels
+        run: python3 tests/isa-audit.py build/irodori-cpu
       - name: Check that install.sh carries the release keys
         if: matrix.platform == 'linux-x64'
         shell: bash
