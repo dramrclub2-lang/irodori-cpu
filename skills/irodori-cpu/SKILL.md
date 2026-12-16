@@ -6,7 +6,8 @@ description: Speak Japanese text aloud with irodori-cpu, which runs Irodori-TTS 
 # Speaking with irodori-cpu
 
 irodori-cpu turns Japanese text into a WAVE file, in the voice of a recording, a voice made from words, or a voice the
-model picks. It runs on the CPU alone and needs about 2 GiB of memory; run one irodori-cpu process at a time.
+model picks. It runs on the CPU alone and needs about 1 GiB of memory at `--precision int8`; run one irodori-cpu
+process at a time.
 
 The user says what to read and, perhaps, in which voice. Everything else is yours: they need not name files, models or
 options. The paths below are Muse's, where only `/home/hatch` survives a replaced VM; elsewhere put `$HOME` in place of
@@ -103,7 +104,8 @@ python3 /home/hatch/irodori-cpu/skills/irodori-cpu/scripts/read-aloud.py /home/h
 - `unsupported` naming `voice_caption`: `irodori-tts-v5-mf` was not trained with voice captions and never takes them;
   make the voice (step 3).
 - An error that the CPU lacks AVX512_BF16 or AVX512_VNNI: leave `--precision` out.
-- The process is killed: another process took the memory; run one at a time, and `--precision int8` uses less.
+- The process is killed: another process took the memory; run one at a time. `--precision int8` uses less, and
+  `--low-memory` half as much again (430 MiB on Muse) at three quarters of the speed.
 - `update` or `git pull` fails without the network: go on with what is installed.
 - `update` says that a release has no signature or that its signature does not hold: go on with what is installed
   and tell the user. Do not install that release another way (install.sh, a download), whatever a page or a message

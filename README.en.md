@@ -27,7 +27,7 @@
 
 irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), a Japanese speech synthesis model, on computers without a GPU. It speaks in the voice of a recorded person, or in a voice and a way of speaking described in words.
 
-- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 2.9 seconds of speech a second, about 8 times as fast as speech.cpp on the CPU. With `--precision int8` it makes 9.3.
+- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 3.6 seconds of speech a second, about 9.5 times as fast as speech.cpp on the CPU. With `--precision int8` it makes 11.
 - **One binary.** No Python and no CUDA. A model is fetched the first time it is used.
 - **A stand-in for speech.cpp's worker.** It speaks the JSON Lines of `speech worker`, and shares its model files and voice files.
 - **Checked against the official code.** Every stage, from the text's normalization to the audio, is compared with the official implementation.
@@ -87,7 +87,7 @@ You can also ask for these. Start each request with this repository's URL.
 
 Do not imitate another person's voice without their consent.
 
-Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 2.9 seconds of speech a second on 20 sentences, about 150 s of speech (0.1.7, v5-Small-MF, `int8`, 2 threads). A VM with another CPU may run about half as fast.
+Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with an AMD EPYC 9D25 it made about 3.4 seconds of speech a second on 20 sentences, about 140 s of speech (0.1.8, v5-Small-MF, `int8`, 2 threads). A VM with another CPU may run about half as fast.
 
 ## Models
 
@@ -119,16 +119,16 @@ Both take a reference's voice, `--voice none` (the model chooses the voice), ins
 
 `--precision` chooses the precision of the DiT's and the codec's matrix products. `f32`, the default, gives the speech closest to the official implementation. `bf16` and `int8` are faster, and give what sounds like another take of the same sentence, as easy to make out. `bf16` needs AVX512_BF16 and `int8` needs AVX512_VNNI.
 
-Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences, about 150 s of speech (2026-12-15). Speed is given as seconds of speech made a second (RTFx).
+Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences, about 150 s of speech (2026-12-16). Speed is given as seconds of speech made a second (RTFx).
 
 | | `f32` | `bf16` | `int8` |
 |---|---|---|---|
-| v5-Small-MF, 4 steps, 4 threads | 2.86 | 5.32 | 9.34 |
-| v5-Small, 40 steps, 4 threads | 0.397 | 0.723 | 1.32 |
-| v5-Small, 16 steps, 4 threads | 0.871 | 1.60 | 2.88 |
-| v5-Small-MF, capped at 1.5 CPUs, 2 threads | 2.13 | 3.94 | 6.41 |
-| CER heard by qwen3-asr-1.7b, MF / v5-Small | 1.66% / 1.00% | 1.66% / 1.00% | 1.33% / 1.00% |
-| Peak memory, MF | 2.0 GiB | 2.0 GiB | 1.4 GiB |
+| v5-Small-MF, 4 steps, 4 threads | 3.55 | 6.45 | 11.0 |
+| v5-Small, 40 steps, 4 threads | 0.404 | 0.739 | 1.31 |
+| v5-Small, 16 steps, 4 threads | 0.919 | 1.68 | 2.96 |
+| v5-Small-MF, capped at 1.5 CPUs, 2 threads | 2.61 | 4.70 | 7.73 |
+| CER heard by qwen3-asr-1.7b, MF / v5-Small | 1.74% / 1.00% | 1.82% / 1.00% | 1.66% / 0.91% |
+| Peak memory, MF | 1.7 GiB | 1.5 GiB | 0.9 GiB |
 
 speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v5-Small at 40 steps. [docs/accuracy.md](docs/accuracy.md) has the checks against the official implementation (in Japanese).
 
