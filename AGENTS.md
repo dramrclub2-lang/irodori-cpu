@@ -1052,10 +1052,10 @@ dumps of v5-Small-MF and 7 of v5-Small), in dB:
 f32 comes within about 0.1 dB of the AVX-512 numbers (Correctness, above), and every set gives the same int8 ranges.
 int8 with `attention=bf16` from v5-Small's Q8_0 file took ref-tags' step-2 velocity to 7.9 dB on `neon` and `i8mm`,
 whose BF16 attention equals plain's to the bit, 9.2 on plain and 10.4 on `sme`, against a bound of 8; plain with the
-dump's latents moved by one float32 rounding gave 7.8 to 10.4 dB over 12 copies, so the bound there is 6 dB since
-004c782 (`tests/bounds.h`). A short `say` (`tests/say-snr.py`, seed 1) came 85.4 dB from the plain kernels at f32 from
-the F16 file on every set, 30.4 at bf16 (27.4 on `sme`) and 1.5 at int8; plain against itself, its starting noise moved
-by 1e-7 of its value, gave 7.1 dB at int8, so a whole sentence at int8 does not measure a set.
+dump's latents moved by one float32 rounding gave 7.8 to 10.4 dB over 12 copies, so int8's velocity is held to 6 dB
+(`tests/bounds.h`; Continuations, below). A short `say` (`tests/say-snr.py`, seed 1) came 85.4 dB from the plain kernels
+at f32 from the F16 file on every set, 30.4 at bf16 (27.4 on `sme`) and 1.5 at int8; plain against itself, its starting
+noise moved by 1e-7 of its value, gave 7.1 dB at int8, so a whole sentence at int8 does not measure a set.
 
 The speed, on the M5 (2026-12-16, 162ba2e), v5-Small-MF at 4 steps, the 20 sentences (about 141 s of speech), 4 threads,
 the sets in turn, 3 rounds, RTFx's medians. Other agents' work kept the load average at 3.3 to 8, and macOS gave a
@@ -1144,6 +1144,28 @@ pay; `--low-memory` frees them after each continuation. On the Mac the worker he
 2,079 MiB after the continuation and 2,088 MiB after another plain one, and peaked at 2,246 MiB where a plain sentence
 alone peaked at 1,573; the rest past the weights was not attributed, and Linux was not measured.
 
+Merged onto main with `--parallel` and the kernel sets (0a5c769), a continuation goes to a lane as any synthesis does. A
+lane had left the continuation's settings at their defaults, so that every lane but the first refused a continuation as
+`unsupported`, and the DiT added its projections of the prefix to the Linears it shares with the other lanes while they
+read it; a lane now copies the settings, the DiT keeps those projections in a Linears of its own, and each lane builds
+the weights a continuation needs for itself, about 200 MiB at int8 for each lane that continues. worker-check sends its
+chunks with `--parallel 2` too and serve-check two continuations at once; both failed before the fix and pass after it.
+
+On the merged main (0f050b3 and 827cf91, 2026-12-16) the continuation's dumps pass the encoder, voice, DiT, synthesis
+and codec checks at f32 and int8 with `sme` and `neon` on the M5 and with `avx512` on the development machine, and
+text-check; a request without a continuation gave the audio of the build before the merge byte for byte in 6 `say` runs
+on the M5 (against 39f2831) and 7 on the development machine (against 1102203, bf16 included), and worker-check and
+serve-check pass on both. At int8 cont-small-tags' step 2 came 7.9 dB from the official on the AVX-512 sets, 8.4 on the
+ARM sets and 8.5 and 8.3 on the plain kernels of GCC on x86 and clang on the M5, all with the same int8 products, so
+int8's velocity is held to 6 dB since 827cf91, as with the BF16 attention (The ARM sets, above).
+
+A continuation's cost on the sets, the same sentence (4.60 s of speech alone, 5.16 s as a continuation) after the 10.88
+s before it, v5-Small-MF's Q8_0 file at int8 through `say`, 3 rounds each, alternately: on the M5 with `sme` on 4
+threads alone 0.29 s (RTFx 15.9) and as a continuation 1.04 s (RTFx 4.95), its history 0.57 s; on the development
+machine (booted 2026-12-16 05:10 UTC, steal 0%) under `CPUQuota=150%` with 2 threads RTFx 8.18 to 8.41 alone and 1.64 to
+1.65 as a continuation, its history 2.29 s, and on 4 threads 11.1 and 1.94, its history 2.03 s. The history, the codec's
+encoder in f32, takes four fifths of a continuation there and gains little from more threads.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
@@ -1157,10 +1179,13 @@ alone peaked at 1,573; the rest past the weights was not attributed, and Linux w
   AVX512_BF16 too, and which runs bf16 faster there was not measured.
 - bf16's products ran at 43 to 66% of vdpbf16ps's peak (above), before the changes of idunafu; not measured again.
 - On mf-long the predicted length is 611 frames where the official code gives 610.
-- A continuation's history runs the codec's encoder in f32, 27.6 G multiply-adds a second of the speech before, not yet
-  timed with the AVX-512 kernels or on Muse (Continuations, above). Running it at the codec's precision would be a
-  part of `--precision`. speech.cpp's own continuation length collapses near the clip (above); speech.cpp has not been
-  told.
+- A continuation's history runs the codec's encoder in f32, 27.6 G multiply-adds a second of the speech before: 2.0 to
+  2.3 s for 10.9 s on the development machine, where 1.5 and 4 CPUs differed by 11%, and 0.57 s on the M5's
+  `sme` (Continuations, above); why it gains so little from threads, and Muse's time, are not known. Running it at the
+  codec's precision would be a part of `--precision`. speech.cpp's own continuation length collapses near the clip
+  (above); speech.cpp has not been told.
+- serve takes bodies of up to 16 MiB for a continuation's speech, so its 64 connections could hold 1 GiB of bodies at
+  once; nothing caps their sum.
 - On Muse the codec took 61 to 64% of a long text's time with 0.1.2 and 57% with 0.1.8, the sampling 38% (above), and
   Muse runs at 0.42 to 0.45 of the development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and
   reads memory at about 0.4 of that machine's core (the probe above), so a gain there carries over. 0.1.7 ran 1.20
