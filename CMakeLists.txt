@@ -222,7 +222,7 @@ target_link_libraries(stream-encode PRIVATE irodori)
 add_executable(voice-check tests/voice-check.cpp)
 target_link_libraries(voice-check PRIVATE irodori)
 
-add_executable(kernels-check tests/kernels-check.cpp)
+add_executable(kernels-check tests/kernels-check.cpp tests/kernels-check-codec.cpp)
 target_link_libraries(kernels-check PRIVATE irodori)
 
 add_executable(synthesis-check tests/synthesis-check.cpp)
