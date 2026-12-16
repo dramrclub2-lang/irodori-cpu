@@ -15,7 +15,7 @@
 | `--text TEXT`、`-o OUT.wav` | `say` が読むテキストと、書き出す WAVE ファイル |
 | `--original-audio FILE`、`--original-text TEXT` | `say` で、前の音声の WAVE ファイルと、その音声で話している言葉。両方を渡すと、`--text` をその続きとして読む |
 
-MODEL には `.gguf` のファイルのパスか、`irodori-tts-v5-mf`、`irodori-tts-v5` の名前を渡します。名前には `:q8_0`(既定)か `:f16` を付けられます。名前で渡したモデルがまだなければ、最初に取ってきます。
+MODEL には `.gguf` のファイルのパスか、`irodori-tts-v5-mf`、`irodori-tts-v5`、`irodori-tts-v5-pdd4`、`irodori-tts-v5-pdd2` の名前を渡します。名前には `:q8_0`(既定)か `:f16` を付けられます。名前で渡したモデルがまだなければ、最初に取ってきます。
 
 `voice` のオプションは次のとおりです。
 
@@ -23,7 +23,7 @@ MODEL には `.gguf` のファイルのパスか、`irodori-tts-v5-mf`、`irodor
 |---|---|
 | `--lufs X` | 参照音声の音量を X LUFS にそろえる。既定はモデルの値(-16) |
 | `--keep-loudness` | 音量をそろえず、録音のまま使う。ピークが1を超える場合だけ下げる |
-| `--model MODEL` | codec を読むモデル。既定は `irodori-tts-v5-mf`。2つのモデルは同じ codec を使うので、どちらで作った voice file も両方で使える |
+| `--model MODEL` | codec を読むモデル。既定は `irodori-tts-v5-mf`。どのモデルも同じ codec の encoder を使うので、どれで作った voice file もすべてのモデルで使える |
 
 参照音声は WAVE(16、24、32ビットの整数か32ビットの浮動小数点)で、サンプリングレートとチャンネル数は問いません。1本は120秒まで、複数を渡すとつないで1つの声にし、合計も120秒までです。
 
@@ -31,24 +31,35 @@ MODEL には `.gguf` のファイルのパスか、`irodori-tts-v5-mf`、`irodor
 
 speech.cpp の Irodori-TTS と同じ名前、同じ範囲です。`irodori-cpu options MODEL` を実行すると、そのモデルが受け付けるオプションの名前、型、範囲、既定値と、コマンドのオプションを表示します。`--json` を付けると、同じ内容を JSON で書きます。`worker` ではリクエストの JSON の項目として、`say` と `worker` のコマンドラインでは `--steps 8` のようにハイフンでつないだ名前で渡します。コマンドラインの値は、すべてのリクエストの既定値になります。各項目の意味と既定値は speech.cpp の [Irodori-TTS のページ](https://github.com/nyosegawa/speech.cpp/blob/main/docs/models/irodori-tts.md)にあります。既定値はモデルのファイルに書かれた公式の値を使います。
 
-両方のモデルが受け付けるもの:
+すべてのモデルが受け付けるもの:
 
 | 名前 | 意味 |
 |---|---|
 | `voice` | `none` か、登録した声の名前 |
 | `seed` | 乱数の種。指定しなければ毎回変わり、`end` の行で使った値を返す |
-| `steps` | サンプリングのステップ数 |
+| `steps` | サンプリングのステップ数。PDD の2つは、それぞれ4ステップと2ステップで動くように作られているので、受け付けない |
 | `speed`、`seconds`、`duration_scale` | 話す速さ、長さの指定、予測した長さの倍率 |
 | `instructions` | 話し方の指示(例: 「明るく元気な話し方」) |
 | `keep_tail`、`tail_window_size`、`tail_std_threshold`、`tail_mean_threshold` | 音声の末尾の無音を切る処理 |
 | `language` | `auto` か `ja` |
 | `original_text` | 前の音声で話している言葉。前の音声(worker の `chunk`、serve の `original_audio`、`say` の `--original-audio`)と一緒に渡すと、その続きを話す。すべてのリクエストに共通の既定値にはできない |
 
-v5-Small だけが受け付けるもの:
+v5-Small と PDD の2つが受け付けるもの:
 
 | 名前 | 意味 |
 |---|---|
 | `voice_caption` | `voice` が `none` のときに、声を言葉で指定する(例: 「落ち着いた低い声の中年男性」) |
+
+PDD の2つだけが受け付けるもの:
+
+| 名前 | 意味 |
+|---|---|
+| `codec_decoder` | 潜在を音声に戻す decoder。`original`(既定、codec のもの)、`w768-48k`、`w384-48k` のどれか。後の2つは DeNA が蒸留した decoder で、チャンネルが少ないぶん速い。`w768-48k` は `original` と同じように聞こえ、`w384-48k` は少し自然さが落ちる。初めて使うときに重みを並べ直して、そのあとは持ち続ける |
+
+v5-Small だけが受け付けるもの:
+
+| 名前 | 意味 |
+|---|---|
 | `cfg_scale_text`、`cfg_scale_speaker`、`cfg_scale_instructions`、`cfg_scale_voice_caption`、`cfg_scale_tag` | guidance の強さ。0にするとその条件の guidance を止める |
 | `cfg_guidance_mode` | `independent` か `alternating` |
 | `cfg_min_t`、`cfg_max_t`、`cfg_min_t_instructions`、`cfg_min_t_voice_caption`、`cfg_min_t_tag` | guidance をかける時刻の範囲 |

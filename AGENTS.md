@@ -641,6 +641,24 @@ The draft release of v0.1.8 (CI's archive of 7525810, the code of a47a094) again
 alternately (2026-12-16, booted 01:52 UTC, steal 0%): at int8 RTFx 8.55 to 10.34 (codec 10.29 to 7.62 s, the first
 audio 0.73 to 0.36 s, the peak 1,385 to 887 MiB), at f32 2.76 to 3.48 (codec 33.1 to 22.65 s).
 
+0.2.0's table, on 22da4d9 (2026-12-16 18:00 to 19:40 UTC, booted 06:59 UTC, steal 0%), `bench/readme-numbers.py` with
+`--cer`, each run once, every part of `--precision` at its default; and the CER of the PDD models from their Q8_0 files
+at int8, through `bench/cer.py` on the same seeds:
+
+| Run | f32 | bf16 | int8 |
+|---|---|---|---|
+| v5-Small-MF, 4 steps, 4 threads | 3.651 | 6.680 | 11.932 |
+| v5-Small, 40 steps, 4 threads | 0.412 | 0.756 | 1.351 |
+| v5-Small, 16 steps, 4 threads | 0.941 | 1.724 | 3.076 |
+| v5-Small-MF under `CPUQuota=150%`, 2 threads | 2.712 | 4.845 | 8.433 |
+| CER, v5-Small-MF / v5-Small | 1.74 / 1.00% | 1.91 / 1.00% | 1.16 / 0.91% |
+| Peak memory, v5-Small-MF, 4 threads / under the quota | 1,750 / 1,730 MiB | 1,596 / 1,575 MiB | 924 / 904 MiB |
+| CER at int8, PDD4 / with w768-48k / with w384-48k / PDD2 | | | 1.91 / 2.07 / 1.99 / 1.41% |
+
+d15f082's run of the same rows a few hours earlier gave f32 3.852 and 2.781 and bf16 6.986 and 5.085 for v5-Small-MF;
+run alternately with 22da4d9 the two ran alike at f32 and bf16 (The distilled codec decoders, below), so the rows
+moved with the hour, not the code.
+
 Against the peak of the instruction each precision runs on (`bench/share.py`), the sampling's products ran at 78 to
 81% of the float32 FMA's at f32, 61 to 66% of vdpbf16ps's at bf16 and 43 to 46% of vpdpbusd's at int8, and the
 codec's at 66%, 43% and 29%: int8 pays a scale and a conversion per block of 32 inputs, its tiles keep 6 rows, and each
@@ -1625,8 +1643,8 @@ The user's condition (2026-12-17) was that the decoders go in only if they cut t
 stayed as fast; it did.
 
 The merged build ran the existing models as d15f082 did, on the same boot, the two builds alternately, 3 rounds,
-v5-Small-MF's and v5-Small's Q8_0 files at int8 and v5-Small-MF's F16 file at f32, the audio the same byte for byte in
-every run:
+v5-Small-MF's and v5-Small's Q8_0 files at int8 and v5-Small-MF's F16 file at f32 and bf16, the audio the same byte for
+byte in every run:
 
 | Run | d15f082 | Merged (22da4d9) |
 |---|---|---|
@@ -1637,15 +1655,19 @@ every run:
 | The same, again | 5.370 (5.367 to 5.374) | 5.370 (5.359 to 5.403) |
 | v5-Small-MF at f32, under `CPUQuota=150%`, 2 threads | 2.714 (2.710 to 2.714) | 2.718 (2.712 to 2.725) |
 | v5-Small-MF at f32, 4 threads | 3.690 (3.683 to 3.691) | 3.683 (3.679 to 3.685) |
+| v5-Small-MF at bf16, under `CPUQuota=150%`, 2 threads | 4.836 (4.832 to 4.839) | 4.849 (4.836 to 4.850) |
+| v5-Small-MF at bf16, 4 threads | 6.697 (6.683 to 6.698) | 6.659 (6.641 to 6.677) |
+| The same, again | 6.688 (6.686 to 6.719) | 6.687 (6.672 to 6.689) |
 
 v5-Small's first 3 rounds stood 0.4% apart, its sampling 21.00 against 21.09 s, though the DiT's, the sampler's and the
 products' object files were d15f082's byte for byte. The second series added the merged code with 7eeb49b's DFT
 kernels, which ran as the merged build did (5.359); the third added 7eeb49b, and 7eeb49b with 6,128 bytes of padding in
 `tools/main.cpp` that put its int8 products at the merged build's addresses, which ran at 5.376 and 5.373. Over the
 9 rounds the merged build ran at 5.359 and d15f082 at 5.371, 0.2% apart, the merged build's range covering
-d15f082's: the rounds' spread, not the code. The f32 rows were run when the README's run of the merged build gave
-v5-Small-MF at f32 on 4 threads 3.651 where d15f082's had given 3.852; alternately the two ran alike, so one run's
-number moves by 5% at f32 between hours of one boot.
+d15f082's: the rounds' spread, not the code. bf16 on 4 threads stood 0.6% apart in its first series and alike in its
+second, 0.3% apart over the 6 rounds. The f32 and bf16 rows were run when the README's run of the merged build gave
+v5-Small-MF 3.651 at f32 and 6.680 at bf16 on 4 threads where d15f082's had given 3.852 and 6.986; alternately the two
+ran alike, so one run's number moves by 5% at f32 and bf16 between hours of one boot.
 
 ### Open questions
 
