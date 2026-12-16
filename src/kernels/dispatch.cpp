@@ -22,6 +22,14 @@ namespace irodori {
 #if defined(__x86_64__)
 #if defined(__linux__)
 const Kernels & amx_kernels();
+
+int request_amx_tiles() {
+    constexpr int request = 0x1023, data = 18;  // ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA
+    thread_local bool granted = false;
+    if (!granted && syscall(SYS_arch_prctl, request, data) != 0) return errno;
+    granted = true;
+    return 0;
+}
 #endif
 const Kernels & avx512_kernels();
 const Kernels & avx512_skx_kernels();
@@ -138,14 +146,6 @@ Fit avx512_fit(const Precisions & p, std::string & note) {
 }
 
 #if defined(__linux__)
-int request_tiles() {
-    constexpr int request = 0x1023, data = 18;  // ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA
-    thread_local bool granted = false;
-    if (!granted && syscall(SYS_arch_prctl, request, data) != 0) return errno;
-    granted = true;
-    return 0;
-}
-
 Fit amx_fit(const Precisions & p, std::string & note) {
     if (avx512_fit({Precision::Int8, Precision::BF16}, note) != Fit::Runs) return Fit::LacksSet;
     unsigned a, b, c, d;
@@ -154,12 +154,12 @@ Fit amx_fit(const Precisions & p, std::string & note) {
         note = "the CPU lacks AMX-TILE, AMX-INT8 or AMX-BF16";
         return Fit::LacksSet;
     }
-    std::atomic<int> error{request_tiles()};
+    std::atomic<int> error{request_amx_tiles()};
     if (!error && threads() > 1 && !in_parallel()) {
         // Start the pool before checking it. parallel_for alone need not give every thread an iteration.
         parallel_for(threads(), [](int64_t) {});
         parallel_each([&](int64_t) {
-            if (int e = request_tiles()) error = e;
+            if (int e = request_amx_tiles()) error = e;
         });
     }
     if (error) {

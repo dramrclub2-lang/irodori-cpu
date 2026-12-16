@@ -318,10 +318,10 @@ int main() {
     // A line at a time, so that a kernel this CPU cannot run shows where it stopped.
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     bool ok = true, compared = false;
-    std::normal_distribution<float> unit(0.0f, 1.0f);
     for (const KernelSet & set : kernel_sets()) {
         if (std::string(set.name) == "plain") continue;
         std::mt19937 g(7);
+        std::normal_distribution<float> unit(0.0f, 1.0f);
         for (Precision p : {Precision::F32, Precision::BF16, Precision::Int8}) {
             std::string note;
             if (set.fit(Precisions{p, p, Precision::F32}, note) != Fit::Runs) {
@@ -443,9 +443,8 @@ int main() {
                         plain.conv1d(x.data(), s.t, b, bias.data(), s.dilation, yb.data());
                     }
                     const double d = snr(ya, yb);
-                    // The summation order alone leaves float32 sums of a thousand products about 120 dB apart; int8's blocks
-                    // add in the same order in both, but a transposed convolution's taps do not.
-                    const double bound = f == Format::Int8 && !s.stride ? INFINITY : 100;
+                    // Float32 sums may differ in order. The scaled integer sums must be added in tap order.
+                    const double bound = f == Format::Int8 ? INFINITY : 100;
                     const bool pass = d >= bound;
                     ok = ok && pass;
                     std::printf("%-5s from %-4s %-14s %s SNR %s\n", precision_name(p), type == DType::F32 ? "F32" : type == DType::F16 ? "F16" : "Q8_0", s.name,

@@ -18,8 +18,6 @@ namespace {
 using avx512::lanes;
 using avx512::rms_scale;
 
-constexpr int64_t kChunk = 96;
-
 using avx512::exp_ps;
 using avx512::transpose16x16;
 

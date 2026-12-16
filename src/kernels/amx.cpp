@@ -4,7 +4,12 @@
 #include "avx512-products.h"
 
 #include <array>
+#include <system_error>
 #include <type_traits>
+
+namespace irodori {
+int request_amx_tiles();
+}
 
 namespace irodori::avx512 {
 namespace {
@@ -138,6 +143,8 @@ void run_amx(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin,
     if (p.w->out == 1) {
         return (int8 ? run_vnni : run_bf16)(p, r_begin, r_end, t_begin, t_end, zeros, zero_scale);
     }
+    // The pool can grow after selection, as it does in codec-check on a machine with fewer than three CPUs.
+    if (int e = request_amx_tiles()) throw std::system_error(e, std::generic_category(), "ARCH_REQ_XCOMP_PERM for AMX tile data");
     if (int8) product<true>(p, r_begin, r_end, t_begin, t_end);
     else product<false>(p, r_begin, r_end, t_begin, t_end);
 }
