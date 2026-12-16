@@ -38,7 +38,7 @@ irodori-cpu は、日本語の音声合成モデル [Irodori-TTS](https://github
 
 ## インストール
 
-x86-64 の Linux(glibc 2.34 以降)で次のコマンドを実行すると、`~/.local/bin/irodori-cpu` に入ります。
+x86-64 か arm64 の Linux(glibc 2.34 以降)か、Apple シリコンの Mac(macOS 11 以降)で次のコマンドを実行すると、`~/.local/bin/irodori-cpu` に入ります。Linux の arm64 と Mac には 0.2.0 から対応します。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh | sh
