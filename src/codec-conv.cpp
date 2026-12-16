@@ -45,7 +45,7 @@ CodecConv::CodecConv(const Gguf & m, const Kernels & kernels, const std::string 
     // An upsampling's products hold twice its taps' values: 7 MiB more at int8 for blk.1 to blk.3, and 27 for blk.0's
     // 1536 channels, whose multiply-adds are a tenth of theirs.
     constexpr int64_t upsample_most = 768;
-    if (use == Use::Residual && k == spectral::kWidth && in == out && in % 16 == 0 && in <= spectral_most) {
+    if (use == Use::Residual && k == spectral::kWidth && in == out && spectral::takes(in) && in <= spectral_most) {
         const auto inputs = [&](int bin) { return spectral::is_real(bin) ? in : 2 * in; };
         spectrum = pack_all(kernels, spectral::weights(source), inputs, out, computed, in_place);
     } else if (use == Use::Upsampling && kernels.upsample && weight.type == DType::F32 && k % 4 == 0 && in <= upsample_most) {

@@ -97,7 +97,8 @@ void store_rows(Form f, const float * v, bool complex, int64_t c, float m, uint8
         const float32x4_t inv = set(m > 0 ? 127.0f / m : 0.0f);
         scale[0] = scale[1] = m / 127.0f;
         int8_t * q0 = reinterpret_cast<int8_t *>(r0), * q1 = reinterpret_cast<int8_t *>(r1);
-        for (int64_t i = 0; i < c; i += 16) {
+        int64_t i = 0;
+        for (; i + 16 <= c; i += 16) {
             int32x4_t rr[4], ri[4];
             UNROLL for (int j = 0; j < 4; j++) {
                 rr[j] = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(v + i + 4 * j), inv));
@@ -111,6 +112,17 @@ void store_rows(Form f, const float * v, bool complex, int64_t c, float m, uint8
             vst1q_s8(q0 + c + i, vnegq_s8(im));
             vst1q_s8(q1 + i, im);
             vst1q_s8(q1 + c + i, re);
+        }
+        if (i < c) {  // 8 more
+            const auto eight = [&](const float * x) {
+                return vmovn_s16(vcombine_s16(vmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x), inv))),
+                                              vmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + 4), inv)))));
+            };
+            const int8x8_t re = eight(v + i), im = eight(v + c + i);
+            vst1_s8(q0 + i, re);
+            vst1_s8(q0 + c + i, vneg_s8(im));
+            vst1_s8(q1 + i, im);
+            vst1_s8(q1 + c + i, re);
         }
         if (bytes > 2 * c) {
             std::memset(q0 + 2 * c, 0, (size_t) (bytes - 2 * c));
@@ -361,8 +373,8 @@ void spectral_rows(const Isa & isa, const Packed * bins, int64_t c, const Piece 
 
 int64_t spectral_channels(const Packed * bins) {
     const int64_t c = bins[0].in;
-    if (bins[0].format == Format::F16 || bins[0].format == Format::Q8_0 || c % 16 != 0 || bins[1].in != 2 * c || bins[1].out != c) {
-        throw std::logic_error("a spectral convolution is packed F32, BF16 or int8 for channels a multiple of 16");
+    if (bins[0].format == Format::F16 || bins[0].format == Format::Q8_0 || !spectral::takes(c) || bins[1].in != 2 * c || bins[1].out != c) {
+        throw std::logic_error("a spectral convolution is packed F32, BF16 or int8 for channels a multiple of 8");
     }
     return c;
 }

@@ -99,7 +99,8 @@ bool check_spectral(const Kernels & fast, const Kernels & plain, Precision p) {
     bool ok = true;
     const Format f = format_for(p, DType::F32, "weight");
     const double plain_bound = f == Format::Int8 ? INFINITY : 100, direct_bound = f == Format::Int8 ? 30 : f == Format::BF16 ? 35 : 100;
-    for (int64_t c : {96, 48}) {
+    // 72 is no width of a block: 8 channels past a vector of 64 int8 values, as 24 is 8 past one of 16 floats.
+    for (int64_t c : {96, 72, 48, 24}) {
         const Weight w = weight(DType::F32, c, c, 7, g);
         const std::vector<Packed> fb = spectrum(fast, w.source, f), pb = spectrum(plain, w.source, f);
         Packed direct;
@@ -127,7 +128,7 @@ bool check_spectral(const Kernels & fast, const Kernels & plain, Precision p) {
             }
         }
     }
-    for (int64_t c : {96, 48}) {
+    for (int64_t c : {96, 48, 24}) {
         const Units u(fast, DType::F32, c, {1, 3, 9}, true, g);
         // 900 rows of dilation 1 are three groups of blocks, whose neighbours read across them.
         for (int64_t t : {900, 250, 7}) {
@@ -225,7 +226,7 @@ bool check_conv_out(const Kernels & fast, const Kernels & plain, Precision p) {
     return ok;
 }
 
-/** Residual units whose conv1 multiplies its taps, as blk.0's 768 channels and the narrowest distilled decoder's 24 do. */
+/** Residual units whose conv1 multiplies its taps, as those of the codec's own blk.0 do; 24 channels are half a tile of AVX-512's. */
 bool check_residual_units(const Kernels & fast, Precision p, DType type) {
     std::mt19937 g(37);
     std::normal_distribution<float> unit(0.0f, 1.0f);

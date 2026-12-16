@@ -30,6 +30,12 @@ struct Lanes {
 };
 using Fft = spectral::Fft<Lanes>;
 
+/**
+ * The first channel of the vector at i = 0, 16, ... < c: the last vector ends at the last channel, so at 24 channels it
+ * takes 8 of them again, whose values it writes again. A row's channels are loaded and stored whole, without masks.
+ */
+inline int64_t lane(int64_t i, int64_t c) { return std::min(i, c - 16); }
+
 // Blocks go through their products in groups across phases so that tiles stay full and bin weights are read once per
 // group; for c <= 192 (chunked blk.2/blk.3), 32 blocks halve bin-weight traffic while keeping scratch inside L2.
 inline int64_t group_blocks(int64_t c) { return c <= 192 ? 32 : 16; }
@@ -102,7 +108,8 @@ void store_rows(const Packed & w, const float * v, bool complex, int64_t c, floa
     uint8_t * r1 = r0 + rb;
     if (w.format == Format::F32) {
         float * f0 = reinterpret_cast<float *>(r0), * f1 = reinterpret_cast<float *>(r1);
-        for (int64_t i = 0; i < c; i += 16) {
+        for (int64_t at = 0; at < c; at += 16) {
+            const int64_t i = lane(at, c);
             const __m512 re = _mm512_loadu_ps(v + i), im = _mm512_loadu_ps(v + c + i);
             _mm512_storeu_ps(f0 + i, re);
             _mm512_storeu_ps(f0 + c + i, Lanes::neg(im));
@@ -114,7 +121,8 @@ void store_rows(const Packed & w, const float * v, bool complex, int64_t c, floa
     if (w.format == Format::BF16) {
         uint16_t * b0 = reinterpret_cast<uint16_t *>(r0), * b1 = reinterpret_cast<uint16_t *>(r1);
         const __m256i sign = _mm256_set1_epi16((short) 0x8000);
-        for (int64_t i = 0; i < c; i += 16) {
+        for (int64_t at = 0; at < c; at += 16) {
+            const int64_t i = lane(at, c);
             const __m256i re = narrow(_mm512_loadu_ps(v + i));
             const __m256i im = narrow(_mm512_loadu_ps(v + c + i));
             _mm256_storeu_si256(reinterpret_cast<__m256i *>(b0 + i), re);
@@ -126,15 +134,17 @@ void store_rows(const Packed & w, const float * v, bool complex, int64_t c, floa
     }
     const __m512 inverse = inverse_scale(m);
     scale[0] = scale[1] = m / 127.0f;
-    int64_t i = 0;
-    for (; i + 64 <= c; i += 64) {
+    int64_t at = 0;
+    for (; at + 64 <= c; at += 64) {
+        const int64_t i = at;
         const __m512i re = quantize_64(v + i, inverse), im = quantize_64(v + c + i, inverse);
         _mm512_storeu_si512(r0 + i, re);
         _mm512_storeu_si512(r0 + c + i, _mm512_sub_epi8(_mm512_setzero_si512(), im));
         _mm512_storeu_si512(r1 + i, im);
         _mm512_storeu_si512(r1 + c + i, re);
     }
-    for (; i < c; i += 16) {
+    for (; at < c; at += 16) {
+        const int64_t i = lane(at, c);
         const __m128i re = quantize_16(_mm512_loadu_ps(v + i), inverse), im = quantize_16(_mm512_loadu_ps(v + c + i), inverse);
         _mm_storeu_si128(reinterpret_cast<__m128i *>(r0 + i), re);
         _mm_storeu_si128(reinterpret_cast<__m128i *>(r0 + c + i), _mm_sub_epi8(_mm_setzero_si128(), im));
@@ -151,14 +161,16 @@ void forward_rows(const float * const * src, const Snake * pre, bool carried, in
     using namespace spectral;
     constexpr int kShared = 2 * kReach;
     const int first = carried ? kShared : 0;
+    const int64_t room = (c + 15) / 16 * 16;  // each vector carries all of its channels, those it takes again too
     __m512 bmax[kBins];
     if (bin_max) {
         for (int b = 0; b < kBins; b++) bmax[b] = _mm512_setzero_ps();
     }
-    for (int64_t g = 0; g < c; g += 16) {
+    for (int64_t at = 0; at < c; at += 16) {
+        const int64_t g = lane(at, c);
         __m512 u[kSize], ur[kBins], ui[kBins];
         if (carried) {
-            for (int n = 0; n < kShared; n++) u[n] = _mm512_loadu_ps(carry + n * c + g);
+            for (int n = 0; n < kShared; n++) u[n] = _mm512_loadu_ps(carry + n * room + at);
         }
         if (pre) {
             const __m512 alpha = _mm512_loadu_ps(pre->alpha + g);
@@ -174,7 +186,7 @@ void forward_rows(const float * const * src, const Snake * pre, bool carried, in
         } else {
             for (int n = first; n < kSize; n++) u[n] = src[n] ? _mm512_loadu_ps(src[n] + g) : _mm512_setzero_ps();
         }
-        for (int n = 0; n < kShared; n++) _mm512_storeu_ps(carry + n * c + g, u[kStep + n]);
+        for (int n = 0; n < kShared; n++) _mm512_storeu_ps(carry + n * room + at, u[kStep + n]);
         Fft::forward(u, ur, ui);
         for (int b = 0; b < kBins; b++) {
             _mm512_storeu_ps(local + b * 2 * c + g, ur[b]);
@@ -192,7 +204,8 @@ void forward_rows(const float * const * src, const Snake * pre, bool carried, in
 
 void inverse_rows(const float * const * yr, const float * const * yi, const float * bias, int64_t c, int64_t outputs, float * h) {
     using namespace spectral;
-    for (int64_t g = 0; g < c; g += 16) {
+    for (int64_t at = 0; at < c; at += 16) {
+        const int64_t g = lane(at, c);
         __m512 re[kBins], im[kBins], v[kSize];
         for (int b = 0; b < kBins; b++) {
             re[b] = _mm512_loadu_ps(yr[b] + g);
@@ -210,7 +223,8 @@ void inverse_snake_round_block(Format f2, const float * const * yr, const float 
     if (f2 == Format::Int8) {
         __m512 rmax[kStep];
         for (int64_t m = 0; m < outputs; m++) rmax[m] = _mm512_setzero_ps();
-        for (int64_t g = 0; g < c; g += 16) {
+        for (int64_t at = 0; at < c; at += 16) {
+            const int64_t g = lane(at, c);
             __m512 re[kBins], im[kBins], v[kSize];
             for (int b = 0; b < kBins; b++) {
                 re[b] = _mm512_loadu_ps(yr[b] + g);
@@ -232,7 +246,8 @@ void inverse_snake_round_block(Format f2, const float * const * yr, const float 
         }
         return;
     }
-    for (int64_t g = 0; g < c; g += 16) {
+    for (int64_t at = 0; at < c; at += 16) {
+        const int64_t g = lane(at, c);
         __m512 re[kBins], im[kBins], v[kSize];
         for (int b = 0; b < kBins; b++) {
             re[b] = _mm512_loadu_ps(yr[b] + g);
@@ -278,7 +293,7 @@ void spectral_rows(const Products & products, const Packed * bins, int64_t c, co
         total_rows += rows[b];
     }
     float * local = t_spec_local.get(kBins * 2 * c);
-    float * carry = t_spec_carry.get(2 * kReach * c);
+    float * carry = t_spec_carry.get(2 * kReach * (c + 15));
     uint8_t * u8 = t_spec_u8.get(u8_bytes);
     float * scales = t_spec_scales.get(total_rows);
     float * y = t_spec_y.get(total_rows * c + kBins * kSkew);
@@ -328,8 +343,8 @@ void spectral_rows(const Products & products, const Packed * bins, int64_t c, co
 
 int64_t spectral_channels(const Packed * bins) {
     const int64_t c = bins[0].in;
-    if (bins[0].format == Format::F16 || bins[0].format == Format::Q8_0 || c % 16 != 0 || bins[1].in != 2 * c || bins[1].out != c) {
-        throw std::logic_error("a spectral convolution is packed F32, BF16 or int8 for channels a multiple of 16");
+    if (bins[0].format == Format::F16 || bins[0].format == Format::Q8_0 || !spectral::takes(c) || bins[1].in != 2 * c || bins[1].out != c) {
+        throw std::logic_error("a spectral convolution is packed F32, BF16 or int8 for channels a multiple of 8");
     }
     return c;
 }
@@ -380,7 +395,9 @@ void Products::spectral_unit(float * x, int64_t t, const ResidualUnit & u) const
         for (int64_t i = 0; i < n_pieces; i++) {
             for (int64_t s = pieces[i].s0; s < pieces[i].s1; s++, a += c) {
                 float * xr = x + (s * d + pieces[i].phase) * c;
-                for (int64_t k = 0; k < c; k += 16) _mm512_storeu_ps(xr + k, _mm512_add_ps(_mm512_loadu_ps(xr + k), _mm512_loadu_ps(a + k)));
+                int64_t k = 0;
+                for (; k + 16 <= c; k += 16) _mm512_storeu_ps(xr + k, _mm512_add_ps(_mm512_loadu_ps(xr + k), _mm512_loadu_ps(a + k)));
+                if (k < c) _mm256_storeu_ps(xr + k, _mm256_add_ps(_mm256_loadu_ps(xr + k), _mm256_loadu_ps(a + k)));
             }
         }
     });

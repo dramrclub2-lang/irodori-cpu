@@ -41,6 +41,9 @@ constexpr int kBins = kHalf + 1;  // 0 and kHalf real, the others complex
 
 inline bool is_real(int bin) { return bin == 0 || bin == kHalf; }
 
+/** Whether every set's transforms take C channels: whole vectors of 8, and one of AVX-512's 16 at least. */
+inline bool takes(int64_t c) { return c >= 16 && c % 8 == 0; }
+
 struct Twiddles {
     float wr[kHalf], wi[kHalf];  // e^{-2 pi i k / 32}
     float qr[kHalf], qi[kHalf];  // e^{-2 pi i k / 16}
