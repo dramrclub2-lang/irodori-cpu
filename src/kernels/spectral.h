@@ -124,7 +124,7 @@ template <class O> struct Fft {
         complex16<false>(zr, zi, t);
         ur[0] = O::add(zr[0], zi[0]);
         ur[kHalf] = O::sub(zr[0], zi[0]);
-        SPECTRAL_UNROLL for (int k = 1; k < kHalf; k++) {
+        SPECTRAL_UNROLL for (int k = 1; k <= kHalf / 2; k++) {
             // The DFTs of the even and odd samples, E and O, from Z and Z's mirror: 2E = Z + conj Z', 2O = -i (Z - conj Z').
             const V ar = zr[k], ai = zi[k], br = zr[kHalf - k], bi = zi[kHalf - k];
             const V er = O::add(ar, br), ei = O::sub(ai, bi);
@@ -134,8 +134,13 @@ template <class O> struct Fft {
                 ui[k] = O::sub(ei, odr);
             } else {
                 const V wr = O::set(t.wr[k]), wi = O::set(t.wi[k]);
-                ur[k] = O::add(er, O::fmsub(odr, wr, O::mul(odi, wi)));
-                ui[k] = O::add(ei, O::fmadd(odr, wi, O::mul(odi, wr)));
+                // At kHalf - k, the twiddle is -conj(w) and E and O are conjugated. One rotation gives both bins.
+                const V vr = O::fmsub(odr, wr, O::mul(odi, wi));
+                const V vi = O::fmadd(odr, wi, O::mul(odi, wr));
+                ur[k] = O::add(er, vr);
+                ui[k] = O::add(ei, vi);
+                ur[kHalf - k] = O::sub(er, vr);
+                ui[kHalf - k] = O::sub(vi, ei);
             }
         }
     }
@@ -146,7 +151,7 @@ template <class O> struct Fft {
         V zr[kHalf], zi[kHalf];
         zr[0] = O::add(yr[0], yr[kHalf]);
         zi[0] = O::sub(yr[0], yr[kHalf]);
-        SPECTRAL_UNROLL for (int k = 1; k < kHalf; k++) {
+        SPECTRAL_UNROLL for (int k = 1; k <= kHalf / 2; k++) {
             const V ar = yr[k], ai = yi[k], br = yr[kHalf - k], bi = yi[kHalf - k];
             const V er = O::add(ar, br), ei = O::sub(ai, bi);
             const V dr = O::sub(ar, br), di = O::add(ai, bi);
@@ -158,6 +163,8 @@ template <class O> struct Fft {
                 const V wr = O::set(t.wr[k]), wi = O::set(-t.wi[k]);
                 odr = O::fmsub(dr, wr, O::mul(di, wi));
                 odi = O::fmadd(dr, wi, O::mul(di, wr));
+                zr[kHalf - k] = O::add(er, odi);
+                zi[kHalf - k] = O::sub(odr, ei);
             }
             zr[k] = O::sub(er, odi);
             zi[k] = O::add(ei, odr);

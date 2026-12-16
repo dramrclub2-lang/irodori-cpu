@@ -952,6 +952,14 @@ operations a second on 2 threads where they ran 1,783. `bench/stage-profile.cpp`
 snake's sine replaced by a square (wrong values, timed only) took a decoder pass of 250 frames from 1,055 to 980 ms:
 the snakes hold 7% of the decoder, so a faster snake has little left to gain.
 
+Each real DFT then computed one rotation for bins k and 16 - k, which use the same products with opposite signs
+(Astra's 179d230), with the same values: kernels-check passed on every x86 set, the codec checks at f32, bf16 and int8
+on `avx512` and `avx2`, and the audio was the same byte for byte. On the M5 four NEON lanes took 51.4 ns for a forward
+and inverse pair where they took 58.6. Alternately with d1776bd on the development machine (booted 2026-12-16 06:59
+UTC, steal 0%), 3 rounds each, the 20 sentences (152.0 s of speech), v5-Small-MF's Q8_0 file at int8: on 4 threads the
+codec took 6.89 to 6.90 s where it took 6.97 to 7.01 (RTFx 11.599 to 11.678); under `CPUQuota=150%` with 2 threads
+10.25 to 10.33 s where 10.33 to 10.46, within the rounds' spread.
+
 ### The parts of `--precision` and the attention in BF16
 
 `--precision` takes the DiT's and the codec's precision first, then `,part=p` for each part set apart (`dit`, `codec`,
