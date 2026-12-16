@@ -298,6 +298,7 @@ void release_scratch() {
     avx512::release_bf16_attention();
     avx512::release_products_scratch();
     avx512::release_codec_scratch();
+    avx512::release_upsample_scratch();
     avx512::release_spectral_scratch();
     avx512::release_pack_scratch();
 }
@@ -349,6 +350,7 @@ Kernels family(const char * name, decltype(Kernels::attention_bf16) bf16) {
             bind<P, &Products::conv1d>, bind<P, &Products::conv1d_spectral>,
             bind<P, &Products::linear_group>, bind<P, &Products::conv_transpose>, snake,
             bind<P, &Products::snake_conv1d>, bind<P, &Products::snake_conv_transpose>,
+            bind<P, &Products::upsample>,
             bind<P, &Products::residual_units>, attention, swiglu, sigmoid_gate, tanh_op, rms_norm_modulate,
             qk_norm_rope, add_gated, release_scratch, bf16};
 }

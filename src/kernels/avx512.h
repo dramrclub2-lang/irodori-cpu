@@ -65,6 +65,7 @@ void snake(const float * x, float * y, int64_t t, int64_t c, const float * alpha
 void rms_norm_modulate(const float * x, int64_t rows, int64_t dim, float eps, const float * shift, const float * scale, float * y);
 void release_products_scratch();
 void release_codec_scratch();
+void release_upsample_scratch();
 void release_spectral_scratch();
 void release_pack_scratch();
 

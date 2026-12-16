@@ -37,7 +37,7 @@ CodecEncoder::CodecEncoder(const Gguf & model, const Kernels & kernels) : m_(mod
         const std::string blk = "codec.enc.blk." + std::to_string(b);
         for (int j = 0; j < kResidualUnits; j++) {
             const std::string res = blk + ".res." + std::to_string(j);
-            add_conv(res + ".conv1", true);
+            add_conv(res + ".conv1", CodecConv::Use::Residual);
             add_conv(res + ".conv2");
             const CodecConv & first = convs_.at(res + ".conv1"), & second = convs_.at(res + ".conv2");
             if (first.in != channels || first.out != second.in || second.out != channels || second.k != 1) {
@@ -88,9 +88,9 @@ CodecEncoder::CodecEncoder(const Gguf & model, const Kernels & kernels) : m_(mod
     }
 }
 
-void CodecEncoder::add_conv(const std::string & name, bool residual) {
+void CodecEncoder::add_conv(const std::string & name, CodecConv::Use use) {
     if (m_.tensor(name + ".weight").type != DType::F32) throw std::runtime_error(name + ".weight is not F32");
-    convs_.emplace(name, CodecConv(m_, k_, name, residual));
+    convs_.emplace(name, CodecConv(m_, k_, name, use));
 }
 
 // A convolution of width 2s and stride s padded by s / 2 reads two consecutive frames of s samples of its padded

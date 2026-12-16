@@ -43,7 +43,8 @@ private:
         std::vector<float> alpha, inv_alpha;
     };
 
-    void add_conv(const std::string & name, bool residual = false);
+    void add_conv(const std::string & name, CodecConv::Use use = CodecConv::Use::Plain);
+    void upsample(const CodecConv & up, const Snake & s, int64_t rate, const float * x, int64_t t, float * work, float * y) const;
     void add_snake(const std::string & name);
     const CodecConv & conv(const std::string & name) const;
     Snake snake(const std::string & name) const;

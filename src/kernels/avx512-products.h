@@ -174,6 +174,7 @@ struct Products {
                       int64_t dilation, float * y) const;
     void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
                               int64_t stride, float * y) const;
+    void upsample(const float * x, int64_t t, const Snake * pre, const Packed * w, const float * bias, float * y) const;
     float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work) const;
 
     /** The tiles of p's output columns t_begin to t_end over rows r_begin to r_end. */

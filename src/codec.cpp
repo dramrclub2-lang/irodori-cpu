@@ -43,11 +43,11 @@ Codec::Codec(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernel
     for (size_t b = 0; b < rates_.size(); b++) {
         const std::string blk = "codec.dec.blk." + std::to_string(b);
         add_snake(blk + ".snake");
-        add_conv(blk + ".up");
+        add_conv(blk + ".up", CodecConv::Use::Upsampling);
         for (int j = 0; j < kResidualUnits; j++) {
             const std::string res = blk + ".res." + std::to_string(j);
             add_snake(res + ".snake1");
-            add_conv(res + ".conv1", true);
+            add_conv(res + ".conv1", CodecConv::Use::Residual);
             add_snake(res + ".snake2");
             add_conv(res + ".conv2");
         }
@@ -92,8 +92,14 @@ void Codec::add_snake(const std::string & name) {
     weights_->snakes.emplace(name, SnakeParams{{a, a + alpha.elements()}, {ia, ia + inv.elements()}});
 }
 
-void Codec::add_conv(const std::string & name, bool residual) {
-    weights_->convs.emplace(name, CodecConv(m_, k_, name, residual));
+void Codec::add_conv(const std::string & name, CodecConv::Use use) {
+    weights_->convs.emplace(name, CodecConv(m_, k_, name, use));
+}
+
+/** The snake of x[t, in], then the transposed convolution `up`, to y; `work` takes the snake where the products multiply float32. */
+void Codec::upsample(const CodecConv & up, const Snake & s, int64_t rate, const float * x, int64_t t, float * work, float * y) const {
+    if (up.products.empty()) k_.snake_conv_transpose(x, t, s, work, up.w, up.bias.data(), rate, y);
+    else k_.upsample(x, t, &s, up.products.data(), up.products_bias.data(), y);
 }
 
 const CodecConv & Codec::conv(const std::string & name) const {
@@ -165,8 +171,8 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         const std::string blk = "codec.dec.blk." + std::to_string(b);
         const CodecConv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
-        count_macs((double) t * rates_[b] * 2 * c * up.out);
-        k_.snake_conv_transpose(x, t, snake(blk + ".snake"), x, up.w, up.bias.data(), rates_[b], a);
+        count_macs(up.macs(t));
+        upsample(up, snake(blk + ".snake"), rates_[b], x, t, x, a);
         std::swap(x, a);
         t *= rates_[b];
         c = up.out;
@@ -205,7 +211,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         const std::string blk = "codec.dec.blk." + std::to_string(b);
         const CodecConv & up = conv(blk + ".up");
         if (up.in != suffix_c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
-        count_macs((double) suffix_t * rates_[b] * 2 * suffix_c * up.out);
+        count_macs(up.macs(suffix_t));
         suffix_t *= rates_[b];
         suffix_c = up.out;
         SuffixBlock sb{rates_[b], snake(blk + ".snake"), &up, {}};
@@ -274,7 +280,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
             // For the first block, base_x is shared across threads, so stage f32 snake in cb and write up to ca.
             float * dst = active_buf == ca ? cb : ca;
             float * work = active_buf ? const_cast<float *>(cur_ptr) : cb;
-            k_.snake_conv_transpose(cur_ptr, len, sb.up_snake, work, sb.up->w, sb.up->bias.data(), sb.rate, dst);
+            upsample(*sb.up, sb.up_snake, sb.rate, cur_ptr, len, work, dst);
             cur_lo *= sb.rate;
             cur_hi *= sb.rate;
             want_lo *= sb.rate;

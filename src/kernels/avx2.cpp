@@ -319,6 +319,7 @@ void release_scratch() {
     std::vector<float>().swap(t_attn_s);
     avx2::release_products_scratch();
     avx2::release_codec_scratch();
+    avx2::release_upsample_scratch();
     avx2::release_spectral_scratch();
     avx2::release_pack_scratch();
 }
@@ -354,6 +355,7 @@ void rms_norm_modulate(const float * x, int64_t rows, int64_t dim, float eps, co
 const Kernels & avx2_kernels() {
     static const Kernels k{"avx2", Precision::F32, avx2::pack, avx2::conv1d, avx2::conv1d_spectral, avx2::linear_group,
                            avx2::conv_transpose, avx2::snake, avx2::snake_conv1d, avx2::snake_conv_transpose,
+                           avx2::upsample,
                            avx2::residual_units, attention, swiglu, sigmoid_gate, tanh_op, avx2::rms_norm_modulate,
                            qk_norm_rope, add_gated, release_scratch, attention_bf16};
     return k;

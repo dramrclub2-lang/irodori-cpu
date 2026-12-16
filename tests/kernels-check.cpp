@@ -16,6 +16,7 @@
 
 #include "kernels.h"
 #include "kernels/spectral.h"
+#include "kernels/upsample.h"
 #include "numeric.h"
 
 using namespace irodori;
@@ -155,6 +156,54 @@ bool check_spectral(const Kernels & fast, const Kernels & plain, Precision p) {
         ok = ok && same;
         std::printf("%-5s spectral 3 residual units, %3d rows %s\n", precision_name(p), t,
                     same ? "ok     equal to their parts" : "FAILED not equal to their parts");
+    }
+    return ok;
+}
+
+/**
+ * The codec's transposed convolutions by F(3, 2): to the plain kernels' values as check_spectral holds its own, as close
+ * to the taps' products as a rounding apart, and with a snake the same as on the snake of their input.
+ */
+bool check_upsample(const Kernels & fast, const Kernels & plain, Precision p) {
+    std::mt19937 g(29);
+    std::normal_distribution<float> unit(0.0f, 1.0f);
+    bool ok = true;
+    const Format f = format_for(p, DType::F32, "weight");
+    const double plain_bound = f == Format::Int8 ? INFINITY : 100, direct_bound = f == Format::Int8 ? 30 : f == Format::BF16 ? 35 : 100;
+    for (auto [in, out, stride] : {std::tuple<int64_t, int64_t, int64_t>{96, 48, 10}, {70, 24, 2}}) {
+        const Weight w = weight(DType::F32, in, out, 2 * stride, g);
+        const std::vector<std::vector<float>> products = upsample::weights(w.source);
+        std::vector<Packed> fw(upsample::kProducts), pw(upsample::kProducts);
+        for (size_t m = 0; m < products.size(); m++) {
+            fast.pack({DType::F32, products[m].data(), in, stride * out, 1}, f, fw[m]);
+            plain.pack({DType::F32, products[m].data(), in, stride * out, 1}, f, pw[m]);
+        }
+        Packed direct;
+        fast.pack(w.source, f, direct);
+        std::vector<float> bias((size_t) out), biases, alpha((size_t) in), inv((size_t) in);
+        for (float & v : bias) v = 0.1f * unit(g);
+        for (int64_t j = 0; j < stride; j++) biases.insert(biases.end(), bias.begin(), bias.end());
+        for (size_t i = 0; i < alpha.size(); i++) inv[i] = 1.0f / (alpha[i] = 0.5f + std::fabs(unit(g)));
+        const Snake snake{alpha.data(), inv.data()};
+        // 400 frames are three of a thread's groups; 1 and 2 leave a four of products without some of its frames.
+        for (int64_t t : {400, 63, 2, 1}) {
+            std::vector<float> x((size_t) (t * in));
+            for (float & v : x) v = unit(g);
+            const size_t n = (size_t) (t * stride * out);
+            std::vector<float> ya(n), yb(n), yd(n), ys(n), yp(n), work(x.size());
+            fast.upsample(x.data(), t, nullptr, fw.data(), biases.data(), ya.data());
+            plain.upsample(x.data(), t, nullptr, pw.data(), biases.data(), yb.data());
+            fast.conv_transpose(x.data(), t, direct, bias.data(), stride, yd.data());
+            fast.upsample(x.data(), t, &snake, fw.data(), biases.data(), ys.data());
+            fast.snake(x.data(), work.data(), t, in, snake.alpha, snake.inv_alpha);
+            fast.upsample(work.data(), t, nullptr, fw.data(), biases.data(), yp.data());
+            const double to_plain = snr(ya, yb), near = snr(ya, yd);
+            const bool pass = to_plain >= plain_bound && near >= direct_bound && ys == yp;
+            ok = ok && pass;
+            std::printf("%-5s upsample %2lld to %2lld ch, stride %2lld, %3lld rows %s %s from plain, %.1f dB from the taps' product%s\n",
+                        precision_name(p), (long long) in, (long long) out, (long long) stride, (long long) t, pass ? "ok    " : "FAILED",
+                        std::isinf(to_plain) ? "equal" : (std::to_string(to_plain) + " dB").c_str(), near, ys == yp ? "" : ", its snake differs");
+        }
     }
     return ok;
 }
@@ -360,6 +409,7 @@ int main() {
             }
             if (p == Precision::Int8) ok = check_extremes(fast, plain) && ok;
             ok = check_spectral(fast, plain, p) && ok;
+            if (fast.upsample) ok = check_upsample(fast, plain, p) && ok;
             if (p == Precision::F32) {
                 // Compact Format::Q8_0 linear layers: full tiles, tail tiles, out=1 (run_rows_out1), R=1, R=4, R=12, and linear_group.
                 struct Q8Shape {

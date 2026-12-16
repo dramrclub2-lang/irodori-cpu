@@ -84,13 +84,15 @@ Muse. Earlier versions of the model are not read.
   `neon-tiles.cpp` (ARMv8.0, and the F32, F16 and Q8_0 tiles of every set), `dotprod-tiles.cpp` (sdot),
   `i8mm-tiles.cpp` (smmla and bfmmla, or sdot, bfmlalb and bfmlalt on Apple's cores, where those ran faster) and
   `sme-tiles.cpp` (outer products in streaming mode, built only where the compiler knows SME2); `dotprod.cpp`,
-  `i8mm.cpp` and `sme.cpp` put each set together. `src/kernels/spectral.h` the DFTs and the bins'
-  weights, which the plain and every other set share, so that they compute the same values; `src/kernels/dispatch.cpp`
-  the sets, the first that runs the precision chosen for the CPU. `src/numeric.h`: the rounding to half precision and
-  BF16 and the int8 quantization that every set shares, so that the plain kernels multiply the same values.
+  `i8mm.cpp` and `sme.cpp` put each set together. `src/kernels/spectral.h` the DFTs and the bins' weights, and
+  `src/kernels/upsample.h` the codec's transposed convolutions by F(3, 2), which the plain and every other set share, so
+  that they compute the same values (each family's own part in `*-upsample.cpp`; `sme` keeps the taps' products);
+  `src/kernels/dispatch.cpp` the sets, the first that runs the precision chosen for the CPU. `src/numeric.h`: the
+  rounding to half precision and BF16 and the int8 quantization that every set shares, so that the plain kernels
+  multiply the same values.
 - `src/stages.*`: each request stage's time and multiply-adds, which the worker's `end` line gives.
 - `src/codec.*`: the codec's decoder, a sentence's latent to its samples at once. `src/codec-conv.*`: a convolution of
-  the decoder or the encoder, packed, a residual unit's conv1 as its DFT's bins.
+  the decoder or the encoder, packed, a residual unit's conv1 as its DFT's bins, an upsampling as its F(3, 2) products.
 - `src/dit.*`: the DiT: a sentence's condition keys and values once (`prepare`), a continuation's history among them
   with its keys turned to its patches' positions, the time condition and its AdaLN modulation once per time, and the
   velocity of a step for each guided branch, the branches as rows of one pass.

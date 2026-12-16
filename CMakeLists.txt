@@ -63,6 +63,7 @@ add_library(irodori STATIC
     src/pages.cpp
     src/kernels/dispatch.cpp
     src/kernels/plain.cpp
+    src/kernels/plain-upsample.cpp
     src/audio/fft.cpp
     src/audio/mp3-tables.cpp
     src/audio/mp3-huffman-tables.cpp
@@ -109,7 +110,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     # The sets of AVX-512 call into each other's files, so they are one object; a file's own instructions come from the
     # flags it adds.
     set(AVX512_SOURCES src/kernels/avx512.cpp src/kernels/avx512-products.cpp src/kernels/avx512-codec.cpp
-        src/kernels/avx512-pack.cpp src/kernels/avx512-spectral.cpp src/kernels/avx512-skx.cpp src/kernels/avx512-vnni.cpp
+        src/kernels/avx512-pack.cpp src/kernels/avx512-spectral.cpp src/kernels/avx512-upsample.cpp src/kernels/avx512-skx.cpp src/kernels/avx512-vnni.cpp
         src/kernels/avx512-bf16.cpp)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND AVX512_SOURCES src/kernels/amx.cpp)
@@ -121,13 +122,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     # No contraction of a product and a sum into an FMA the code does not write, so that int8 keeps plain's values.
     add_isa(kernels-avx2 "-mavx2;-mfma;-mf16c;-ffp-contract=off"
         src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
-        src/kernels/avx2-spectral.cpp)
+        src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp)
     add_isa(kernels-avx-vnni "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off" src/kernels/avx-vnni.cpp)
 endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     # The neon set runs on ARMv8.0, so that its files, which the sets above it share, reach any CPU of the architecture.
     # No contraction: GCC fuses a mul and an add of two intrinsics by default, and the DFTs must round as the plain ones.
-    set(NEON_SOURCES src/kernels/neon.cpp src/kernels/neon-attention.cpp src/kernels/neon-codec.cpp src/kernels/neon-pack.cpp src/kernels/neon-products.cpp src/kernels/neon-spectral.cpp src/kernels/neon-tiles.cpp src/kernels/dotprod.cpp src/kernels/i8mm.cpp)
+    set(NEON_SOURCES src/kernels/neon.cpp src/kernels/neon-attention.cpp src/kernels/neon-codec.cpp src/kernels/neon-pack.cpp src/kernels/neon-products.cpp src/kernels/neon-spectral.cpp src/kernels/neon-tiles.cpp src/kernels/neon-upsample.cpp src/kernels/dotprod.cpp src/kernels/i8mm.cpp)
     target_sources(irodori PRIVATE ${NEON_SOURCES})
     set_source_files_properties(${NEON_SOURCES} PROPERTIES COMPILE_OPTIONS "-march=armv8-a;-ffp-contract=off")
     # A set's tiles, which alone hold its instructions and include nothing but neon-block.h.

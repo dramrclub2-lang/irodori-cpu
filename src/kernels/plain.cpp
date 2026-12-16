@@ -9,6 +9,7 @@
 #include "kernels.h"
 #include "numeric.h"
 #include "spectral.h"
+#include "upsample.h"
 
 namespace irodori {
 
@@ -476,7 +477,7 @@ void add_gated(float * x, const float * d, const float * gate, int64_t rows, int
 
 const Kernels & plain_kernels() {
     static const Kernels k{"plain", Precision::F32, pack, conv1d, conv1d_spectral, linear_group, conv_transpose, snake, snake_conv1d,
-                           snake_conv_transpose, residual_units, attention, swiglu, sigmoid_gate, tanh_op, rms_norm_modulate,
+                           snake_conv_transpose, upsample::plain, residual_units, attention, swiglu, sigmoid_gate, tanh_op, rms_norm_modulate,
                            qk_norm_rope, add_gated, nullptr, attention_bf16};
     return k;
 }

@@ -108,6 +108,7 @@ void add_gated(float * x, const float * d, const float * gate, int64_t rows, int
 void release_scratch() {
     release_products_scratch();
     release_codec_scratch();
+    release_upsample_scratch();
     release_spectral_scratch();
     release_attention_scratch();
 }

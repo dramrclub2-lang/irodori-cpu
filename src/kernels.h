@@ -147,6 +147,13 @@ struct Kernels {
                                  const float * bias, int64_t stride, float * y);
 
     /**
+     * snake_conv_transpose, or without `s` conv_transpose, by Toom-Cook's F(3, 2) (kernels/upsample.h): w the four
+     * products its taps make, w->out = stride * out, and bias that of each of a stride's frames, [stride * out]. Null
+     * where a set's products cost less than the sums they would spare.
+     */
+    void (*upsample)(const float * x, int64_t t, const Snake * s, const Packed * w, const float * bias, float * y);
+
+    /**
      * n residual units on x[T, C], with the same values as their snake_conv1d's and sums, or with a spectrum their
      * snake's, conv1d_spectral's, snake_conv1d's and sums. The two buffers are distinct. Returns the one holding the
      * result, x or work.

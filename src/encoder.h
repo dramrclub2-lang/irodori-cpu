@@ -26,7 +26,7 @@ public:
     int latent_dim() const { return latent_dim_; }
 
 private:
-    void add_conv(const std::string & name, bool residual = false);
+    void add_conv(const std::string & name, CodecConv::Use use = CodecConv::Use::Plain);
     void add_down(const std::string & name, int64_t stride);
     Snake snake(const std::string & name) const;
     // Blocks `from` to `to` of x[t, channels], with a second buffer like x: the one that holds their output, its rows in t.

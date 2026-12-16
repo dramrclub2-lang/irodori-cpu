@@ -72,6 +72,12 @@ Kernels instrument() {
         const double seconds = elapsed(start);
         record(shape("up ", w), seconds, (double) t * w.in * w.out * w.k);
     };
+    if (k.upsample) k.upsample = [](auto x, auto t, auto s, auto w, auto b, auto y) {
+        const auto start = Clock::now();
+        original.upsample(x, t, s, w, b, y);
+        // The taps' own multiply-adds, as for a residual unit's DFTs.
+        record("up " + std::to_string(w->in) + "x" + std::to_string(w->out), elapsed(start), 2.0 * t * w->in * w->out);
+    };
     k.residual_units = [](auto x, auto t, auto units, auto n, auto work) {
         const auto start = Clock::now();
         float * result = original.residual_units(x, t, units, n, work);

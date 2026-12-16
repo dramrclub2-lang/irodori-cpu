@@ -118,6 +118,7 @@ void conv1d(const Isa & isa, const float * x, int64_t t, const Packed & w, const
 void conv_transpose(const Isa & isa, const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y, const Snake * pre);
 void linear_group(const Isa & isa, const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work);
 float * residual_units(const Isa & isa, float * x, int64_t t, const ResidualUnit * us, int n, float * work);
+void upsample(const Isa & isa, const float * x, int64_t t, const Snake * pre, const Packed * w, const float * bias, float * y);
 /** A residual unit whose conv1 runs through the DFT, in place (neon-spectral.cpp). */
 void spectral_unit(const Isa & isa, float * x, int64_t t, const ResidualUnit & u);
 void conv1d_spectral(const Isa & isa, const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y);
@@ -136,6 +137,7 @@ void add_gated(float * x, const float * d, const float * gate, int64_t rows, int
 
 void release_products_scratch();
 void release_codec_scratch();
+void release_upsample_scratch();
 void release_spectral_scratch();
 void release_attention_scratch();
 void release_scratch();
@@ -170,6 +172,9 @@ template <const Isa & I> const Kernels & kernels_of() {
             if (rounds_input(w)) return conv_transpose(I, x, t, w, bias, stride, y, &a);
             snake(x, work, t, w.in, a.alpha, a.inv_alpha);
             conv_transpose(I, work, t, w, bias, stride, y, nullptr);
+        };
+        s.upsample = [](const float * x, int64_t t, const Snake * pre, const Packed * w, const float * bias, float * y) {
+            upsample(I, x, t, pre, w, bias, y);
         };
         s.residual_units = [](float * x, int64_t t, const ResidualUnit * us, int n, float * work) { return residual_units(I, x, t, us, n, work); };
         s.attention = [](const float * q, int64_t n_q, const KvSegment * segs, int n_segs, int64_t heads, int64_t head_dim, float scale, float * y) {

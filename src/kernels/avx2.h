@@ -41,6 +41,8 @@ float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, flo
 void rms_norm_modulate(const float * x, int64_t rows, int64_t dim, float eps, const float * shift, const float * scale, float * y);
 void release_products_scratch();
 void release_codec_scratch();
+void release_upsample_scratch();
+void upsample(const float * x, int64_t t, const Snake * pre, const Packed * w, const float * bias, float * y);
 void release_spectral_scratch();
 void release_pack_scratch();
 
