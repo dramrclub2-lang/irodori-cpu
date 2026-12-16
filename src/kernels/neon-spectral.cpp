@@ -26,9 +26,12 @@ struct Lanes {
 using Fft = spectral::Fft<Lanes>;
 
 // Blocks go through their products in groups, so that each bin's weights are read once for them, and a group takes
-// blocks of several phases, so that its tiles are full: 16 blocks are 32 rows of a complex bin, a tile of the sme set, and
-// 18 are 36, tiles of 6 rows.
-inline int64_t group_blocks(const Layout & l) { return l.rows == 6 ? 18 : 16; }
+// blocks of several phases, so that its tiles are full: for c <= 192 (chunked blk.2/blk.3), 32 blocks fill a 32-row
+// SME tile on the real bins too and halve bin-weight traffic while keeping scratch inside L2.
+inline int64_t group_blocks(const Layout & l, int64_t c) {
+    if (c <= 192) return l.rows == 6 ? 36 : 32;
+    return l.rows == 6 ? 18 : 16;
+}
 
 /** Blocks one after the other in a phase: its outputs s0 to s1, s0 a multiple of spectral::kStep. */
 struct Piece {
@@ -58,75 +61,142 @@ struct Groups {
     }
     int64_t size() const { return (int64_t) first.size() - 1; }
 };
+
 // Floats between two bins' sums. Without them the 17 bins that a transform reads lie multiples of 8 KB apart at 192
 // channels or more, on a few sets of a cache.
 constexpr int64_t kSkew = 64;
 
-thread_local Scratch<float> t_spec_local, t_spec_scales, t_spec_y, t_spec_h, t_spec_a, t_spec_tmp, t_spec_carry;
+thread_local Scratch<float> t_spec_local, t_spec_scales, t_spec_scales2, t_spec_y, t_spec_h, t_spec_a, t_spec_blk, t_spec_carry;
 thread_local Scratch<uint8_t> t_spec_rows, t_spec_rows2;
+thread_local std::vector<float> t_spec_zero_bias;
+
+const float * zero_bias_of(int64_t c) {
+    if ((int64_t) t_spec_zero_bias.size() < c) t_spec_zero_bias.assign((size_t) c, 0.0f);
+    return t_spec_zero_bias.data();
+}
 
 /**
- * A bin's input rows of a block in their form from its values v: a real bin's one row of c; a complex bin's [Ur, Ui]
- * rounded once, then the rows [Ur, -Ui] and [Ui, Ur], `bytes` apart. Negating a rounded value flips its sign, which
- * rounding the negated value gives too, int8's |q| being at most 127.
+ * A bin's input rows of a block in their form from its values v (with its largest magnitude m already found in
+ * forward_rows for int8): a real bin's one row of c; a complex bin's [Ur, -Ui] and [Ui, Ur], `bytes` apart, written in
+ * one pass without reloading r0. Negating a rounded value flips its sign, which rounding the negated value gives too,
+ * int8's |q| being at most 127.
  */
-void store_rows(Form f, const float * v, bool complex, int64_t c, uint8_t * r0, int64_t bytes, float * scale) {
-    round_row(f, complex ? 2 * c : c, v, r0, scale);
-    if (!complex) return;
+void store_rows(Form f, const float * v, bool complex, int64_t c, float m, uint8_t * r0, int64_t bytes, float * scale) {
+    if (!complex) {
+        if (f == Form::Int8) {
+            *scale = quantize_row(v, c, m, reinterpret_cast<int8_t *>(r0));
+        } else if (f == Form::F32) {
+            std::memcpy(r0, v, (size_t) c * 4);
+        } else {
+            round_row(f, c, v, r0, scale);
+        }
+        return;
+    }
     uint8_t * r1 = r0 + bytes;
     if (f == Form::Int8) {
-        scale[1] = scale[0];
+        const float32x4_t inv = set(m > 0 ? 127.0f / m : 0.0f);
+        scale[0] = scale[1] = m / 127.0f;
         int8_t * q0 = reinterpret_cast<int8_t *>(r0), * q1 = reinterpret_cast<int8_t *>(r1);
         for (int64_t i = 0; i < c; i += 16) {
-            const int8x16_t re = vld1q_s8(q0 + i), im = vld1q_s8(q0 + c + i);
+            int32x4_t rr[4], ri[4];
+            UNROLL for (int j = 0; j < 4; j++) {
+                rr[j] = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(v + i + 4 * j), inv));
+                ri[j] = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(v + c + i + 4 * j), inv));
+            }
+            const int8x16_t re = vcombine_s8(vmovn_s16(vcombine_s16(vmovn_s32(rr[0]), vmovn_s32(rr[1]))),
+                                             vmovn_s16(vcombine_s16(vmovn_s32(rr[2]), vmovn_s32(rr[3]))));
+            const int8x16_t im = vcombine_s8(vmovn_s16(vcombine_s16(vmovn_s32(ri[0]), vmovn_s32(ri[1]))),
+                                             vmovn_s16(vcombine_s16(vmovn_s32(ri[2]), vmovn_s32(ri[3]))));
+            vst1q_s8(q0 + i, re);
+            vst1q_s8(q0 + c + i, vnegq_s8(im));
             vst1q_s8(q1 + i, im);
             vst1q_s8(q1 + c + i, re);
-            vst1q_s8(q0 + c + i, vnegq_s8(im));
         }
-        std::memset(q1 + 2 * c, 0, (size_t) (bytes - 2 * c));
+        if (bytes > 2 * c) {
+            std::memset(q0 + 2 * c, 0, (size_t) (bytes - 2 * c));
+            std::memset(q1 + 2 * c, 0, (size_t) (bytes - 2 * c));
+        }
         return;
     }
     if (f == Form::BF16) {
         uint16_t * b0 = reinterpret_cast<uint16_t *>(r0), * b1 = reinterpret_cast<uint16_t *>(r1);
-        for (int64_t i = 0; i < c; i += 8) {
-            const uint16x8_t re = vld1q_u16(b0 + i), im = vld1q_u16(b0 + c + i);
-            vst1q_u16(b1 + i, im);
-            vst1q_u16(b1 + c + i, re);
-            vst1q_u16(b0 + c + i, veorq_u16(im, vdupq_n_u16(0x8000)));
+        for (int64_t i = 0; i < c; i += 4) {
+            const uint16x4_t re = vshrn_n_u32(bf16_round(vld1q_f32(v + i)), 16);
+            const uint16x4_t im = vshrn_n_u32(bf16_round(vld1q_f32(v + c + i)), 16);
+            vst1_u16(b0 + i, re);
+            vst1_u16(b0 + c + i, veor_u16(im, vdup_n_u16(0x8000)));
+            vst1_u16(b1 + i, im);
+            vst1_u16(b1 + c + i, re);
+        }
+        return;
+    }
+    if (f == Form::BF16Wide) {
+        float * f0 = reinterpret_cast<float *>(r0), * f1 = reinterpret_cast<float *>(r1);
+        for (int64_t i = 0; i < c; i += 4) {
+            const float32x4_t re = vreinterpretq_f32_u32(bf16_round(vld1q_f32(v + i)));
+            const float32x4_t im = vreinterpretq_f32_u32(bf16_round(vld1q_f32(v + c + i)));
+            vst1q_f32(f0 + i, re);
+            vst1q_f32(f0 + c + i, vnegq_f32(im));
+            vst1q_f32(f1 + i, im);
+            vst1q_f32(f1 + c + i, re);
         }
         return;
     }
     float * f0 = reinterpret_cast<float *>(r0), * f1 = reinterpret_cast<float *>(r1);
     for (int64_t i = 0; i < c; i += 4) {
-        const float32x4_t re = vld1q_f32(f0 + i), im = vld1q_f32(f0 + c + i);
+        const float32x4_t re = vld1q_f32(v + i), im = vld1q_f32(v + c + i);
+        vst1q_f32(f0 + i, re);
+        vst1q_f32(f0 + c + i, vnegq_f32(im));
         vst1q_f32(f1 + i, im);
         vst1q_f32(f1 + c + i, re);
-        vst1q_f32(f0 + c + i, vnegq_f32(im));
     }
 }
 
 /**
  * A block's 32 frames to its bins' values, local[b * 2 c] and, of a complex bin's imaginary part, c after them: src[n]
  * a frame or null for zeros, with `pre` its snake. The last 6 frames are the next block's first: they are left in
- * `carry`, and taken from there where `carried`.
+ * `carry`, and taken from there where `carried`. When `bin_max` is non-null, tracks each bin's max magnitude.
  */
-void forward_rows(const float * const * src, const Snake * pre, bool carried, int64_t c, float * carry, float * local) {
+void forward_rows(const float * const * src, const Snake * pre, bool carried, int64_t c, float * carry, float * local, float * bin_max) {
     using namespace spectral;
     constexpr int kShared = 2 * kReach;
     const int first = carried ? kShared : 0;
+    float32x4_t bmax[kBins];
+    if (bin_max) {
+        SPECTRAL_UNROLL for (int b = 0; b < kBins; b++) bmax[b] = set(0);
+    }
     for (int64_t g = 0; g < c; g += 4) {
         float32x4_t u[kSize], ur[kBins], ui[kBins];
-        UNROLL for (int n = 0; n < kShared; n++) u[n] = vld1q_f32(carry + n * c + g);
-        for (int n = first; n < kSize; n++) {
-            const float32x4_t v = src[n] ? vld1q_f32(src[n] + g) : set(0);
-            u[n] = pre ? snake_ps(v, *pre, g, 4) : v;
+        if (carried) {
+            UNROLL for (int n = 0; n < kShared; n++) u[n] = vld1q_f32(carry + n * c + g);
+        }
+        if (pre) {
+            const float32x4_t alpha = vld1q_f32(pre->alpha + g);
+            const float32x4_t inv_alpha = vld1q_f32(pre->inv_alpha + g);
+            for (int n = first; n < kSize; n++) {
+                if (!src[n]) {
+                    u[n] = set(0);
+                } else {
+                    const float32x4_t v = vld1q_f32(src[n] + g);
+                    u[n] = vfmaq_f32(v, sin2_ps(vmulq_f32(v, alpha)), inv_alpha);
+                }
+            }
+        } else {
+            for (int n = first; n < kSize; n++) u[n] = src[n] ? vld1q_f32(src[n] + g) : set(0);
         }
         UNROLL for (int n = 0; n < kShared; n++) vst1q_f32(carry + n * c + g, u[kStep + n]);
         Fft::forward(u, ur, ui);
         SPECTRAL_UNROLL for (int b = 0; b < kBins; b++) {
             vst1q_f32(local + b * 2 * c + g, ur[b]);
-            if (!is_real(b)) vst1q_f32(local + b * 2 * c + c + g, ui[b]);
+            if (bin_max) bmax[b] = vmaxq_f32(bmax[b], vabsq_f32(ur[b]));
+            if (!is_real(b)) {
+                vst1q_f32(local + b * 2 * c + c + g, ui[b]);
+                if (bin_max) bmax[b] = vmaxq_f32(bmax[b], vabsq_f32(ui[b]));
+            }
         }
+    }
+    if (bin_max) {
+        SPECTRAL_UNROLL for (int b = 0; b < kBins; b++) bin_max[b] = vmaxvq_f32(bmax[b]);
     }
 }
 
@@ -150,12 +220,86 @@ void inverse_rows(const float * const * yr, const float * const * yi, const floa
 }
 
 /**
- * The outputs of a group's n pieces, the bias added, one after the other into h, c values each. row(i, s) is input frame
- * s of piece i's phase, or null for zeros; with `pre`, its snake is taken as it is read, as snake_row() takes it.
+ * Fused inverse DFT + bias + snake2 + conv2 input rounding for one block (outputs <= 26 rows): avoids materializing the
+ * whole group's h buffer and reloads snake2 parameters once per 26 frames. Matches inverse_rows + snake_round_row to
+ * the bit.
+ */
+void inverse_snake_round_block(Form f2, const float * const * yr, const float * const * yi, const float * bias, const Snake & s2,
+                               int64_t c, int64_t outputs, float * blk, uint8_t * dst, int64_t rb, float * scales) {
+    using namespace spectral;
+    if (f2 == Form::Int8) {
+        float32x4_t rmax[kStep];
+        for (int64_t m = 0; m < outputs; m++) rmax[m] = set(0);
+        for (int64_t g = 0; g < c; g += 4) {
+            float32x4_t re[kBins], im[kBins], v[kSize];
+            SPECTRAL_UNROLL for (int b = 0; b < kBins; b++) {
+                re[b] = vld1q_f32(yr[b] + g);
+                im[b] = is_real(b) ? set(0) : vld1q_f32(yi[b] + g);
+            }
+            Fft::inverse(re, im, v);
+            const float32x4_t bv = vld1q_f32(bias + g);
+            const float32x4_t al = vld1q_f32(s2.alpha + g);
+            const float32x4_t ial = vld1q_f32(s2.inv_alpha + g);
+            if (outputs == kStep) {
+                SPECTRAL_UNROLL for (int m = 0; m < kStep; m++) {
+                    const float32x4_t hv = vaddq_f32(v[m], bv);
+                    const float32x4_t sv = vfmaq_f32(hv, sin2_ps(vmulq_f32(hv, al)), ial);
+                    vst1q_f32(blk + m * c + g, sv);
+                    rmax[m] = vmaxq_f32(rmax[m], vabsq_f32(sv));
+                }
+            } else {
+                for (int64_t m = 0; m < outputs; m++) {
+                    const float32x4_t hv = vaddq_f32(v[m], bv);
+                    const float32x4_t sv = vfmaq_f32(hv, sin2_ps(vmulq_f32(hv, al)), ial);
+                    vst1q_f32(blk + m * c + g, sv);
+                    rmax[m] = vmaxq_f32(rmax[m], vabsq_f32(sv));
+                }
+            }
+        }
+        for (int64_t m = 0; m < outputs; m++) {
+            scales[m] = quantize_row(blk + m * c, c, vmaxvq_f32(rmax[m]), reinterpret_cast<int8_t *>(dst + m * rb));
+        }
+        return;
+    }
+    for (int64_t g = 0; g < c; g += 4) {
+        float32x4_t re[kBins], im[kBins], v[kSize];
+        SPECTRAL_UNROLL for (int b = 0; b < kBins; b++) {
+            re[b] = vld1q_f32(yr[b] + g);
+            im[b] = is_real(b) ? set(0) : vld1q_f32(yi[b] + g);
+        }
+        Fft::inverse(re, im, v);
+        const float32x4_t bv = vld1q_f32(bias + g);
+        const float32x4_t al = vld1q_f32(s2.alpha + g);
+        const float32x4_t ial = vld1q_f32(s2.inv_alpha + g);
+        for (int64_t m = 0; m < outputs; m++) {
+            const float32x4_t hv = vaddq_f32(v[m], bv);
+            const float32x4_t sv = vfmaq_f32(hv, sin2_ps(vmulq_f32(hv, al)), ial);
+            if (f2 == Form::F32) {
+                vst1q_f32(reinterpret_cast<float *>(dst + m * rb) + g, sv);
+            } else if (f2 == Form::BF16Wide) {
+                vst1q_f32(reinterpret_cast<float *>(dst + m * rb) + g, vreinterpretq_f32_u32(bf16_round(sv)));
+            } else {
+                vst1_u16(reinterpret_cast<uint16_t *>(dst + m * rb) + g, vshrn_n_u32(bf16_round(sv), 16));
+            }
+        }
+    }
+}
+
+struct Conv2Sink {
+    Form form;
+    Snake snake2;
+    uint8_t * dst;
+    int64_t rb;
+    float * scales;
+};
+
+/**
+ * The outputs of a group's n pieces, the bias added, either into h (conv1d_spectral) or directly through snake2 and
+ * conv2's input rounding into sink (spectral_unit).
  */
 template <class Row>
 void spectral_rows(const Isa & isa, const Packed * bins, int64_t c, const Piece * pieces, int64_t n, const Row & row, const Snake * pre,
-                   const float * bias, float * h) {
+                   const float * bias, float * h, const Conv2Sink * sink) {
     using namespace spectral;
     int64_t nb = 0;
     for (int64_t i = 0; i < n; i++) nb += (pieces[i].s1 - pieces[i].s0 + kStep - 1) / kStep;
@@ -174,23 +318,28 @@ void spectral_rows(const Isa & isa, const Packed * bins, int64_t c, const Piece 
     uint8_t * x = t_spec_rows.get(total_bytes);
     float * scales = t_spec_scales.get(total_rows);
     float * y = t_spec_y.get(total_rows * c + kBins * kSkew);
+    float bin_max[kBins];
+    float * bmax_ptr = f == Form::Int8 ? bin_max : nullptr;
     for (int64_t i = 0, j = 0; i < n; i++) {
         for (int64_t s = pieces[i].s0; s < pieces[i].s1; s += kStep, j++) {
             const float * src[kSize];
             for (int k = 0; k < kSize; k++) src[k] = row(i, s - kReach + k);
-            forward_rows(src, pre, s > pieces[i].s0, c, carry, local);
+            forward_rows(src, pre, s > pieces[i].s0, c, carry, local, bmax_ptr);
             for (int b = 0; b < kBins; b++) {
                 const int64_t bytes = row_bytes(f, bins[b].in), at = is_real(b) ? j : 2 * j;
-                store_rows(f, local + b * 2 * c, !is_real(b), c, x + at_bytes[b] + at * bytes, bytes, scales + at_rows[b] + at);
+                store_rows(f, local + b * 2 * c, !is_real(b), c, bmax_ptr ? bin_max[b] : 0.0f, x + at_bytes[b] + at * bytes, bytes,
+                           scales + at_rows[b] + at);
             }
         }
     }
-    const std::vector<float> zero_bias((size_t) c, 0.0f);
+    const float * zero_bias = zero_bias_of(c);
     for (int b = 0; b < kBins; b++) {
-        const Product q{y + at_y[b], c, rows[b], &bins[b], zero_bias.data(), f == Form::Int8 ? scales + at_rows[b] : nullptr,
+        const Product q{y + at_y[b], c, rows[b], &bins[b], zero_bias, f == Form::Int8 ? scales + at_rows[b] : nullptr,
                         {{x + at_bytes[b], 0, 0, rows[b], 0}}, 1};
         run_rows(isa, q, 0, rows[b], 0, panels(bins[b].out, layout(isa, bins[b].format)));
     }
+    float * blk = (sink && sink->form == Form::Int8) ? t_spec_blk.get(kStep * c) : nullptr;
+    int64_t out_row = 0;
     for (int64_t i = 0, j = 0; i < n; i++) {
         for (int64_t s = pieces[i].s0; s < pieces[i].s1; s += kStep, j++) {
             const float * yr[kBins], * yi[kBins];
@@ -199,8 +348,13 @@ void spectral_rows(const Isa & isa, const Packed * bins, int64_t c, const Piece 
                 yi[b] = yr[b] + c;
             }
             const int64_t outputs = std::min<int64_t>(kStep, pieces[i].s1 - s);
-            inverse_rows(yr, yi, bias, c, outputs, h);
-            h += outputs * c;
+            if (sink) {
+                inverse_snake_round_block(sink->form, yr, yi, bias, sink->snake2, c, outputs, blk, sink->dst + out_row * sink->rb,
+                                          sink->rb, sink->scales ? sink->scales + out_row : nullptr);
+            } else {
+                inverse_rows(yr, yi, bias, c, outputs, h + out_row * c);
+            }
+            out_row += outputs;
         }
     }
 }
@@ -221,7 +375,7 @@ void spectral_unit(const Isa & isa, float * x, int64_t t, const ResidualUnit & u
     const int64_t c = spectral_channels(u.spectrum), d = u.dilation;
     if (w2.k != 1 || w2.in != c || w2.out != c) throw std::logic_error("a spectral residual unit's conv2 is not a linear layer back to its input");
     const Blocks blocks{t, d};
-    const Groups groups(blocks, d, group_blocks(layout(isa, u.spectrum[0].format)));
+    const Groups groups(blocks, d, group_blocks(layout(isa, u.spectrum[0].format), c));
     // A group writes its sums over its input, so the pieces beside its own read the frames beyond them from copies.
     std::vector<float> halo(groups.pieces.size() * 2 * kReach * (size_t) c);
     for (size_t i = 0; i < groups.pieces.size(); i++) {
@@ -231,6 +385,8 @@ void spectral_unit(const Isa & isa, float * x, int64_t t, const ResidualUnit & u
             if (s >= 0 && s < blocks.frames(g.phase)) std::memcpy(&halo[(i * 2 * kReach + (size_t) k) * (size_t) c], x + (s * d + g.phase) * c, (size_t) c * 4);
         }
     }
+    const Form f2 = form(isa, w2.format);
+    const int64_t bytes = row_bytes(f2, c);
     parallel_for(groups.size(), [&](int64_t group) {
         const size_t first = groups.first[(size_t) group];
         const Piece * pieces = &groups.pieces[first];
@@ -245,16 +401,12 @@ void spectral_unit(const Isa & isa, float * x, int64_t t, const ResidualUnit & u
             if (s >= g.s1) return near + (kReach + s - g.s1) * c;
             return x + (s * d + g.phase) * c;
         };
-        float * h = t_spec_h.get(n * c);
-        spectral_rows(isa, u.spectrum, c, pieces, n_pieces, row, &u.snake1, u.bias1, h);
-        const Form f2 = form(isa, w2.format);
-        const int64_t bytes = row_bytes(f2, c);
         uint8_t * in = t_spec_rows2.get(n * bytes);
-        float * scales = t_spec_scales.get(n);
-        float * tmp = t_spec_tmp.get(c);
-        for (int64_t r = 0; r < n; r++) snake_round_row(f2, c, h + r * c, u.snake2, tmp, in + r * bytes, scales + r);
+        float * scales = f2 == Form::Int8 ? t_spec_scales2.get(n) : nullptr;
+        const Conv2Sink sink{f2, u.snake2, in, bytes, scales};
+        spectral_rows(isa, u.spectrum, c, pieces, n_pieces, row, &u.snake1, u.bias1, nullptr, &sink);
         float * a = t_spec_a.get(n * c);
-        const Product q{a, c, n, &w2, u.bias2, f2 == Form::Int8 ? scales : nullptr, {{in, 0, 0, n, 0}}, 1};
+        const Product q{a, c, n, &w2, u.bias2, scales, {{in, 0, 0, n, 0}}, 1};
         run_rows(isa, q, 0, n, 0, panels(c, layout(isa, w2.format)));
         for (int64_t i = 0; i < n_pieces; i++) {
             for (int64_t s = pieces[i].s0; s < pieces[i].s1; s++, a += c) {
@@ -269,7 +421,7 @@ void conv1d_spectral(const Isa & isa, const float * x, int64_t t, const Packed *
     using namespace spectral;
     const int64_t c = spectral_channels(bins), d = dilation;
     const Blocks blocks{t, d};
-    const Groups groups(blocks, d, group_blocks(layout(isa, bins[0].format)));
+    const Groups groups(blocks, d, group_blocks(layout(isa, bins[0].format), c));
     parallel_for(groups.size(), [&](int64_t group) {
         const size_t first = groups.first[(size_t) group];
         const Piece * pieces = &groups.pieces[first];
@@ -279,8 +431,8 @@ void conv1d_spectral(const Isa & isa, const float * x, int64_t t, const Packed *
         auto row = [&](int64_t i, int64_t s) -> const float * {
             return s >= 0 && s < blocks.frames(pieces[i].phase) ? x + (s * d + pieces[i].phase) * c : nullptr;
         };
-        const float * h = t_spec_h.get(n * c);
-        spectral_rows(isa, bins, c, pieces, n_pieces, row, nullptr, bias, t_spec_h.get(n * c));
+        float * h = t_spec_h.get(n * c);
+        spectral_rows(isa, bins, c, pieces, n_pieces, row, nullptr, bias, h, nullptr);
         for (int64_t i = 0; i < n_pieces; i++) {
             for (int64_t s = pieces[i].s0; s < pieces[i].s1; s++, h += c) std::memcpy(y + (s * d + pieces[i].phase) * c, h, (size_t) c * 4);
         }
@@ -290,13 +442,15 @@ void conv1d_spectral(const Isa & isa, const float * x, int64_t t, const Packed *
 void release_spectral_scratch() {
     t_spec_local = {};
     t_spec_scales = {};
+    t_spec_scales2 = {};
     t_spec_y = {};
     t_spec_h = {};
     t_spec_a = {};
-    t_spec_tmp = {};
+    t_spec_blk = {};
     t_spec_carry = {};
     t_spec_rows = {};
     t_spec_rows2 = {};
+    std::vector<float>().swap(t_spec_zero_bias);
 }
 
 }  // namespace irodori::neon

@@ -184,21 +184,18 @@ inline void round_modulated_row(const Packed & w, const float * xr, const RmsMod
     *scale = quantize_row(tmp, in, hmax(most), offset_input(w), q);
 }
 
-// sin^2 x for |x| below about 1e4, as the AVX-512 set takes it: x - q pi/2 = r in three parts, then sin r by the minimax
-// polynomial of Cephes's sinf on [-pi/4, pi/4], squared, and for odd q cos^2 r = 1 - sin^2 r.
+// sin^2 x for |x| below about 1e3: u = x / pi, r = u - round(u) in [-1/2, 1/2], then sin(pi r) by a minimax odd
+// polynomial of degree 9, squared (10 instructions, no integer or blend ops; ~130 dB for |x| <= 10).
 inline __m256 sin2_ps(__m256 x) {
-    const __m256 qf = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(0.63661977236758134f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m256i q = _mm256_cvtps_epi32(qf);
-    __m256 r = _mm256_fnmadd_ps(qf, _mm256_set1_ps(1.5703125f), x);
-    r = _mm256_fnmadd_ps(qf, _mm256_set1_ps(4.837512969970703125e-4f), r);
-    r = _mm256_fnmadd_ps(qf, _mm256_set1_ps(7.54978995489188216e-8f), r);
+    const __m256 u = _mm256_mul_ps(x, _mm256_set1_ps(0.31830988618379067f));
+    const __m256 r = _mm256_sub_ps(u, _mm256_round_ps(u, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
     const __m256 r2 = _mm256_mul_ps(r, r);
-    __m256 s = _mm256_fmadd_ps(r2, _mm256_set1_ps(-1.9515295891e-4f), _mm256_set1_ps(8.3321608736e-3f));
-    s = _mm256_fmadd_ps(s, r2, _mm256_set1_ps(-1.6666654611e-1f));
-    s = _mm256_fmadd_ps(_mm256_mul_ps(s, r2), r, r);
-    const __m256 s2 = _mm256_mul_ps(s, s);
-    const __m256 odd = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(q, _mm256_set1_epi32(1)), _mm256_set1_epi32(1)));
-    return _mm256_blendv_ps(s2, _mm256_sub_ps(_mm256_set1_ps(1.0f), s2), odd);
+    __m256 p = _mm256_fmadd_ps(r2, _mm256_set1_ps(0.0772219822f), _mm256_set1_ps(-0.598046124f));
+    p = _mm256_fmadd_ps(p, r2, _mm256_set1_ps(2.55003142f));
+    p = _mm256_fmadd_ps(p, r2, _mm256_set1_ps(-5.16770697f));
+    p = _mm256_fmadd_ps(p, r2, _mm256_set1_ps(3.1415925f));
+    const __m256 s = _mm256_mul_ps(r, p);
+    return _mm256_mul_ps(s, s);
 }
 
 /** The snake of 8 values v of channels from i. */

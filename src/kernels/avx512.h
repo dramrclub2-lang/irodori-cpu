@@ -161,22 +161,18 @@ inline void round_modulated_row(const Packed & w, const float * xr, const RmsMod
     *scale = m / 127.0f;
 }
 
-// sin^2 x for |x| below about 1e4: x - q pi/2 = r in three parts, then sin r by the minimax polynomial of Cephes's sinf
-// on [-pi/4, pi/4], squared, and for odd q cos^2 r = 1 - sin^2 r, which is at least 1/2 there: one polynomial, where
-// sin x needs sin r's and cos r's.
+// sin^2 x for |x| below about 1e3: u = x / pi, r = u - round(u) in [-1/2, 1/2], then sin(pi r) by a minimax odd
+// polynomial of degree 9, squared (10 instructions, no integer or mask ops; ~130 dB for |x| <= 10).
 inline __m512 sin2_ps(__m512 x) {
-    const __m512 qf = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(0.63661977236758134f)),
-                                           _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m512i q = _mm512_cvtps_epi32(qf);
-    __m512 r = _mm512_fnmadd_ps(qf, _mm512_set1_ps(1.5703125f), x);
-    r = _mm512_fnmadd_ps(qf, _mm512_set1_ps(4.837512969970703125e-4f), r);
-    r = _mm512_fnmadd_ps(qf, _mm512_set1_ps(7.54978995489188216e-8f), r);
+    const __m512 u = _mm512_mul_ps(x, _mm512_set1_ps(0.31830988618379067f));
+    const __m512 r = _mm512_sub_ps(u, _mm512_roundscale_ps(u, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
     const __m512 r2 = _mm512_mul_ps(r, r);
-    __m512 s = _mm512_fmadd_ps(r2, _mm512_set1_ps(-1.9515295891e-4f), _mm512_set1_ps(8.3321608736e-3f));
-    s = _mm512_fmadd_ps(s, r2, _mm512_set1_ps(-1.6666654611e-1f));
-    s = _mm512_fmadd_ps(_mm512_mul_ps(s, r2), r, r);
-    const __m512 s2 = _mm512_mul_ps(s, s);
-    return _mm512_mask_sub_ps(s2, _mm512_test_epi32_mask(q, _mm512_set1_epi32(1)), _mm512_set1_ps(1.0f), s2);
+    __m512 p = _mm512_fmadd_ps(r2, _mm512_set1_ps(0.0772219822f), _mm512_set1_ps(-0.598046124f));
+    p = _mm512_fmadd_ps(p, r2, _mm512_set1_ps(2.55003142f));
+    p = _mm512_fmadd_ps(p, r2, _mm512_set1_ps(-5.16770697f));
+    p = _mm512_fmadd_ps(p, r2, _mm512_set1_ps(3.1415925f));
+    const __m512 s = _mm512_mul_ps(r, p);
+    return _mm512_mul_ps(s, s);
 }
 
 /** y[c] = the snake of x[c]; y may be x. Two vectors at a time, so that one's sin2_ps runs while the other's waits. */

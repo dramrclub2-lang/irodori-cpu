@@ -101,19 +101,17 @@ inline float32x4_t tanh_ps(float32x4_t x) {
     return vbslq_f32(vceqq_f32(x, x), y, x);
 }
 
-// sin^2 x for |x| below about 1e4: x - k pi = r in three parts, |r| <= pi/2, where sin^2 r is the same, then sin r by an
-// odd polynomial of degree 9, fitted there to within 2e-8, squared. Reducing by pi rather than pi/2 spares the
-// choice between sin^2 and cos^2, three instructions of the fifteen.
+// sin^2 x for |x| below about 1e3: u = x / pi, r = u - round(u) in [-1/2, 1/2], then sin(pi r) by a minimax odd
+// polynomial of degree 9, squared (10 instructions, no integer or mask ops; ~130 dB for |x| <= 10).
 inline float32x4_t sin2_ps(float32x4_t x) {
-    const float32x4_t k = vrndnq_f32(vmulq_f32(x, set(0.31830988618379067f)));
-    float32x4_t r = vfmsq_f32(x, k, set(3.140625f));
-    r = vfmsq_f32(r, k, set(9.67502593994140625e-4f));
-    r = vfmsq_f32(r, k, set(1.509957990978376432e-7f));
+    const float32x4_t u = vmulq_f32(x, set(0.31830988618379067f));
+    const float32x4_t r = vsubq_f32(u, vrndnq_f32(u));
     const float32x4_t r2 = vmulq_f32(r, r);
-    float32x4_t p = vfmaq_f32(set(-1.98066147e-4f), r2, set(2.60005459e-6f));
-    p = vfmaq_f32(set(8.33301712e-3f), p, r2);
-    p = vfmaq_f32(set(-1.66666567e-1f), p, r2);
-    const float32x4_t s = vfmaq_f32(r, vmulq_f32(p, r2), r);
+    float32x4_t p = vfmaq_f32(set(-0.598046124f), r2, set(0.0772219822f));
+    p = vfmaq_f32(set(2.55003142f), p, r2);
+    p = vfmaq_f32(set(-5.16770697f), p, r2);
+    p = vfmaq_f32(set(3.1415925f), p, r2);
+    const float32x4_t s = vmulq_f32(r, p);
     return vmulq_f32(s, s);
 }
 
