@@ -33,8 +33,13 @@ void tap_int8_cols(const Product & p, int j, int64_t r_begin, int64_t r_end, int
         sum_init[c] = !Dot::offset ? _mm512_setzero_si512() : _mm512_loadu_si512(w.sums.data() + at * kCols8 + c * 16);
     }
 
+    // A linear layer's panel is read from memory by its first rows and from the L2 cache by the rest, so the rows of one
+    // bring the next into the L2 cache, a line for each four inputs: three tiles of rows bring the whole. The last panel
+    // brings itself.
+    const int8_t * next = wp + (p.n_terms == 1 && t + 1 < ot ? padded * kCols8 : 0);
     for (int64_t r0 = r_begin; r0 < r_end; r0 += Dot::rows) {
         const int64_t nr = std::min<int64_t>(Dot::rows, r_end - r0);
+        const int8_t * ahead = next + (r0 - r_begin) / Dot::rows % 3 * padded * 16;
         __m512i iv[Dot::rows][C];
         UNROLL for (int rr = 0; rr < Dot::rows; rr++) {
             UNROLL for (int c = 0; c < C; c++) iv[rr][c] = sum_init[c];
@@ -46,6 +51,7 @@ void tap_int8_cols(const Product & p, int j, int64_t r_begin, int64_t r_end, int
             UNROLL for (int rr = 0; rr < Dot::rows; rr++) xs[rr] = p.x_scales + first + rr;
             for (int64_t k = 0; k < padded; k += 4) {
                 const int8_t * wk = wp + k * kCols8;
+                _mm_prefetch(reinterpret_cast<const char *>(ahead + k * 16), _MM_HINT_T1);
                 __m512i wv[C];
                 UNROLL for (int c = 0; c < C; c++) wv[c] = _mm512_loadu_si512(wk + c * 64);
                 UNROLL for (int rr = 0; rr < Dot::rows; rr++) {
