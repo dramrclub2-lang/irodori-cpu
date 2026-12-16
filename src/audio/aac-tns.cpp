@@ -41,7 +41,7 @@ double levinson_durbin(const double * r, int order, double * rc_out) {
     for (int m = 1; m <= order; m++) {
         double acc = r[m];
         for (int i = 1; i < m; i++) acc += a[i] * r[m - i];
-        const double k = std::clamp(-acc / err, -0.95, 0.95);
+        const double k = std::clamp(-acc / err, -0.75, 0.75);
         rc_out[m - 1] = k;
         for (int i = 1; i < m; i++) b[i] = a[i] + k * a[m - i];
         for (int i = 1; i < m; i++) a[i] = b[i];
@@ -92,14 +92,29 @@ TnsInfo apply_tns(float * spec, bool is_short, int max_sfb, const RateConfig & c
     for (int w = 0; w < info.num_windows; w++) {
         float * x = spec + w * win_len + start_line;
 
-        // Autocorrelation with slight lag window to avoid sharp poles near the unit circle.
+        // Only apply TNS when the target band has broadband energy; a narrowband tone produces
+        // resonant LPC poles that amplify quantization noise in the decoder's all-pole filter.
+        double total_e = 0.0;
+        double max_band_e = 0.0;
+        for (int b = start_band; b < top_band; b++) {
+            double be = 0.0;
+            for (int k = swb_offset[b]; k < swb_offset[b + 1]; k++) {
+                const double v = spec[w * win_len + k];
+                be += v * v;
+            }
+            total_e += be;
+            if (be > max_band_e) max_band_e = be;
+        }
+        if (total_e <= 1e-6 || max_band_e > 0.45 * total_e) continue;
+
+        // Autocorrelation with lag window to limit pole sharpness.
         double r[13]{};
         for (int lag = 0; lag <= max_order; lag++) {
             double s = 0.0;
             for (int i = 0; i < size - lag; i++) {
                 s += static_cast<double>(x[i]) * static_cast<double>(x[i + lag]);
             }
-            const double lag_w = std::exp(-0.5 * (0.04 * lag) * (0.04 * lag));
+            const double lag_w = std::exp(-0.5 * (0.08 * lag) * (0.08 * lag));
             r[lag] = s * lag_w;
         }
         if (r[0] <= 1e-6) continue;
@@ -112,7 +127,7 @@ TnsInfo apply_tns(float * spec, bool is_short, int max_sfb, const RateConfig & c
         int q[12]{};
         int order = max_order;
         for (int i = 0; i < max_order; i++) {
-            const double ang = std::asin(std::clamp(rc[i], -0.95, 0.95));
+            const double ang = std::asin(std::clamp(rc[i], -0.75, 0.75));
             const double scaled = ang * (ang >= 0.0 ? kIqFacPos : kIqFacNeg);
             q[i] = std::clamp(static_cast<int>(std::lround(scaled)), -8, 7);
         }

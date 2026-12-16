@@ -23,6 +23,25 @@ struct FrameData {
     int payload_bits = 0;
 };
 
+// Windowed MDCT (16-bit PCM scaled) and bitstream-order interleaving used by encode_aac_frame.
+void compute_aac_mdct(const float * pcm_2048,
+                      int window_sequence,
+                      int prev_shape,
+                      int cur_shape,
+                      const Mdct & mdct_long,
+                      const Mdct & mdct_short,
+                      float * spec);
+
+float interleave_aac_spectrum(const float * spec,
+                              bool is_short,
+                              int num_groups,
+                              const int * group_len,
+                              int cutoff_sfb,
+                              const int * swb,
+                              float * xr_abs,
+                              float * xr34,
+                              int * xr_sign);
+
 // Apply windowing + MDCT, optional TNS, and rate-distortion quantization for one 1024-sample AAC frame.
 void encode_aac_frame(const float * pcm_2048,
                       const PsychoResult & psy,

@@ -9,7 +9,6 @@ namespace irodori::audio::aac {
 namespace {
 
 constexpr float kQuantOffset = 0.4054f;
-constexpr float kPcmScale = 32768.0f;
 
 float quant_mult(int sf) {
     static const auto tbl = [] {
@@ -49,49 +48,6 @@ int cutoff_sfb_for_bitrate(const RateConfig & cfg, bool is_short, int bitrate_kb
     int sfb = 0;
     while (sfb < num_swb && swb[sfb] < cut_line) sfb++;
     return std::clamp(sfb, 4, num_swb);
-}
-
-void compute_mdct(const float * pcm_2048,
-                  int window_sequence,
-                  int prev_shape,
-                  int cur_shape,
-                  const Mdct & mdct_long,
-                  const Mdct & mdct_short,
-                  float * spec) {
-    const float * wl_prev = long_window(prev_shape);
-    const float * wl_cur = long_window(cur_shape);
-    const float * ws_prev = short_window(prev_shape);
-    const float * ws_cur = short_window(cur_shape);
-
-    if (window_sequence == kEightShort) {
-        for (int w = 0; w < kNumShortWindows; w++) {
-            const float * left = (w == 0) ? ws_prev : ws_cur;
-            const float * src = pcm_2048 + 448 + 128 * w;
-            float z[256];
-            for (int i = 0; i < 128; i++) z[i] = src[i] * kPcmScale * left[i];
-            for (int i = 128; i < 256; i++) z[i] = src[i] * kPcmScale * ws_cur[i];
-            mdct_short.forward(z, spec + w * kShortSamples);
-        }
-        return;
-    }
-
-    float z[2048];
-    if (window_sequence == kOnlyLong) {
-        for (int i = 0; i < 1024; i++) z[i] = pcm_2048[i] * kPcmScale * wl_prev[i];
-        for (int i = 1024; i < 2048; i++) z[i] = pcm_2048[i] * kPcmScale * wl_cur[i];
-    } else if (window_sequence == kLongStart) {
-        for (int i = 0; i < 1024; i++) z[i] = pcm_2048[i] * kPcmScale * wl_prev[i];
-        for (int i = 1024; i < 1472; i++) z[i] = pcm_2048[i] * kPcmScale;
-        for (int i = 1472; i < 1600; i++) z[i] = pcm_2048[i] * kPcmScale * ws_cur[i - 1344];
-        for (int i = 1600; i < 2048; i++) z[i] = 0.0f;
-    } else {
-        // kLongStop
-        for (int i = 0; i < 448; i++) z[i] = 0.0f;
-        for (int i = 448; i < 576; i++) z[i] = pcm_2048[i] * kPcmScale * ws_prev[i - 448];
-        for (int i = 576; i < 1024; i++) z[i] = pcm_2048[i] * kPcmScale;
-        for (int i = 1024; i < 2048; i++) z[i] = pcm_2048[i] * kPcmScale * wl_cur[i];
-    }
-    mdct_long.forward(z, spec);
 }
 
 // Enforce |sf[i] - sf[i-1]| <= 60 across active bands by only raising sf (never violating min_sf).
@@ -216,15 +172,62 @@ EvalResult evaluate_gain(const float * xr_abs,
     }
     res.global_gain = (first_sf >= 0) ? first_sf : 0;
 
-    // Re-check dpcm limit across active bands only (sparse zero bands could widen a gap > 60).
-    int prev_active = res.global_gain;
-    for (int g = 0; g < num_groups; g++) {
-        for (int s = 0; s < active_max_sfb; s++) {
-            if (res.sections.sfb_cb[g][s] == 0) continue;
-            const int diff = res.sf[g][s] - prev_active;
-            if (diff < -60) res.sf[g][s] = prev_active - 60;
-            else if (diff > 60) res.sf[g][s] = prev_active + 60;
-            prev_active = res.sf[g][s];
+    // Enforce |sf[i] - sf[i-1]| <= 60 across active bands only (sparse zero bands could widen a gap > 60).
+    // Only raises sf so min_sf stays valid, then re-quantizes any band whose sf changed.
+    struct ActiveBand { int g, s, q_off, x_off, width; };
+    ActiveBand active[kNumShortWindows * kMaxSfbLong];
+    int n_active = 0;
+    {
+        int qo = 0, xo = 0;
+        for (int g = 0; g < num_groups; g++) {
+            const int gl = group_len[g];
+            for (int s = 0; s < active_max_sfb; s++) {
+                const int width = (swb_offset[s + 1] - swb_offset[s]) * gl;
+                if (res.sections.sfb_cb[g][s] != 0) active[n_active++] = {g, s, qo, xo, width};
+                qo += width;
+                xo += width;
+            }
+            for (int s = active_max_sfb; s < cutoff_sfb; s++) {
+                xo += (swb_offset[s + 1] - swb_offset[s]) * gl;
+            }
+        }
+    }
+    bool sf_changed = false;
+    for (int i = 1; i < n_active; i++) {
+        const int p = res.sf[active[i - 1].g][active[i - 1].s];
+        int & c = res.sf[active[i].g][active[i].s];
+        if (c < p - 60) { c = p - 60; sf_changed = true; }
+    }
+    for (int i = n_active - 2; i >= 0; i--) {
+        const int nxt = res.sf[active[i + 1].g][active[i + 1].s];
+        int & c = res.sf[active[i].g][active[i].s];
+        if (c < nxt - 60) { c = nxt - 60; sf_changed = true; }
+    }
+    if (sf_changed) {
+        for (int i = 0; i < n_active; i++) {
+            const auto & ab = active[i];
+            const float mult = quant_mult(res.sf[ab.g][ab.s]);
+            for (int k = 0; k < ab.width; k++) {
+                const int xidx = ab.x_off + k;
+                const int qidx = ab.q_off + k;
+                if (xr_abs[xidx] == 0.0f) {
+                    res.q_grouped[qidx] = 0;
+                } else {
+                    const int q = std::min(kMaxQuant, static_cast<int>(xr34[xidx] * mult + kQuantOffset));
+                    res.q_grouped[qidx] = xr_sign[xidx] ? -q : q;
+                }
+            }
+        }
+        res.sections = plan_sections(res.q_grouped, is_short, num_groups, group_len, active_max_sfb, swb_offset);
+        res.global_gain = n_active > 0 ? res.sf[active[0].g][active[0].s] : 0;
+        for (int g = 0; g < num_groups; g++) {
+            for (int s = 0; s < active_max_sfb; s++) {
+                if (res.sections.sfb_cb[g][s] != 0) {
+                    res.global_gain = res.sf[g][s];
+                    g = num_groups;
+                    break;
+                }
+            }
         }
     }
 
@@ -267,7 +270,7 @@ void encode_aac_frame(const float * pcm_2048,
 
     // 1. Windowed MDCT -> per-window spectrum spec[1024].
     float spec[kFrameSamples];
-    compute_mdct(pcm_2048, window_sequence, prev_shape, cur_shape, mdct_long, mdct_short, spec);
+    compute_aac_mdct(pcm_2048, window_sequence, prev_shape, cur_shape, mdct_long, mdct_short, spec);
 
     // 2. Apply Temporal Noise Shaping (TNS) on per-window spectra before grouping/interleaving.
     frame.tns = apply_tns(spec, is_short, cutoff_sfb, cfg);
@@ -276,27 +279,8 @@ void encode_aac_frame(const float * pcm_2048,
     float xr_abs[kFrameSamples]{};
     float xr34[kFrameSamples]{};
     int xr_sign[kFrameSamples]{};
-    float max_xr = 0.0f;
-
-    int win_base = 0;
-    int dst = 0;
-    for (int g = 0; g < frame.num_groups; g++) {
-        const int gl = frame.group_len[g];
-        for (int s = 0; s < cutoff_sfb; s++) {
-            for (int w = 0; w < gl; w++) {
-                const float * wspec = spec + (win_base + w) * (is_short ? kShortSamples : kFrameSamples);
-                for (int k = swb[s]; k < swb[s + 1]; k++) {
-                    const float v = wspec[k];
-                    xr_sign[dst] = v < 0.0f ? 1 : 0;
-                    xr_abs[dst] = std::fabs(v);
-                    max_xr = std::max(max_xr, xr_abs[dst]);
-                    xr34[dst] = xr_abs[dst] > 0.0f ? std::pow(xr_abs[dst], 0.75f) : 0.0f;
-                    dst++;
-                }
-            }
-        }
-        win_base += gl;
-    }
+    const float max_xr = interleave_aac_spectrum(spec, is_short, frame.num_groups, frame.group_len,
+                                                 cutoff_sfb, swb, xr_abs, xr34, xr_sign);
 
     // Fixed payload overhead (bits): ID_SCE(3) + tag(4) + global_gain(8) + ics_info(15 short / 11 long)
     // + pulse(1) + tns_flag(1) + tns_data + gain_ctrl(1) + ID_END(3) + byte-align(<=7).
@@ -321,7 +305,7 @@ void encode_aac_frame(const float * pcm_2048,
     float xmin[kNumShortWindows][kMaxSfbLong]{};
     const float limit = static_cast<float>(kMaxQuant) + 0.5f - kQuantOffset;
 
-    win_base = 0;
+    int win_base = 0;
     int off = 0;
     int global_min_sf = 0;
     for (int g = 0; g < frame.num_groups; g++) {

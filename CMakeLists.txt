@@ -59,12 +59,14 @@ add_library(irodori STATIC
     src/audio/mp3-huffman.cpp
     src/audio/mp3-filterbank.cpp
     src/audio/mp3-psycho.cpp
+    src/audio/mp3-scalefac.cpp
     src/audio/mp3-quant.cpp
     src/audio/mp3.cpp
     src/audio/aac-tables.cpp
     src/audio/aac-huffman-tables.cpp
     src/audio/aac-huffman.cpp
     src/audio/aac-tns.cpp
+    src/audio/aac-mdct.cpp
     src/audio/aac-psycho.cpp
     src/audio/aac-quant.cpp
     src/audio/aac.cpp
@@ -141,3 +143,5 @@ target_link_libraries(update-check PRIVATE irodori-release)
 
 add_executable(opus-check tests/opus-check.cpp)
 target_link_libraries(opus-check PRIVATE irodori)
+add_executable(audio-check tests/audio-check.cpp)
+target_link_libraries(audio-check PRIVATE irodori)

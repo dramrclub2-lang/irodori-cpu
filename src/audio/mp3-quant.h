@@ -32,6 +32,9 @@ void quantize_granule(const float * xr,
                       int max_bits,
                       GranuleData & gr);
 
+// Select minimal scalefac_compress and update gr.part2_bits.
+int compute_part2_bits(GranuleData & gr);
+
 // Try sharing matching long-block scalefactor groups from gr0 into gr1 via scfsi[0..3],
 // updating gr1.scalefac_compress, gr1.part2_bits, and gr1.part2_3_length when it saves bits.
 void optimize_scfsi(const GranuleData & gr0, GranuleData & gr1, int scfsi[4]);
