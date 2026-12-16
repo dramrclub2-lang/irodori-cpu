@@ -56,25 +56,17 @@ def decode(path, rate=48000):
 
 
 def lag(reference, degraded, most=4096):
-    """The delay of degraded behind reference, by the largest correlation over a stretch of speech."""
-    start = max(range(0, max(1, len(reference) - 48000), 4800), key=lambda i: sum(abs(v) for v in reference[i:i + 4800]))
-    ref = reference[start:start + 24000]
-    best, at = -1.0, 0
-    for d in range(-most, most + 1, 4):
-        seg = degraded[start + d:start + d + len(ref)] if start + d >= 0 else []
-        if len(seg) < len(ref):
-            continue
-        c = sum(a * b for a, b in zip(ref[::8], seg[::8]))
-        if c > best:
-            best, at = c, d
-    for d in range(at - 4, at + 5):
-        seg = degraded[start + d:start + d + len(ref)] if start + d >= 0 else []
-        if len(seg) < len(ref):
-            continue
-        c = sum(a * b for a, b in zip(ref, seg))
-        if c > best:
-            best, at = c, d
-    return at
+    """Compare the same samples at every delay. Raw correlation can prefer a louder pitch period (s01.wav)."""
+    step = max(1, len(reference) // 1024)
+    ref = reference[::step]
+    padded = [0.0] * most + degraded + [0.0] * (most + max(0, len(reference) - len(degraded)))
+
+    def error(d):
+        offset = most + d
+        seg = padded[offset:offset + len(reference):step]
+        return sum((a - b) * (a - b) for a, b in zip(ref, seg))
+
+    return min(range(-most, most + 1), key=lambda d: (error(d), abs(d)))
 
 
 def aligned(reference, degraded):
