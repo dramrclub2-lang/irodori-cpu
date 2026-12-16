@@ -8,7 +8,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "kernels/spectral.h"
 #include "parallel.h"
 #include "stages.h"
 
@@ -94,52 +93,10 @@ void Codec::add_snake(const std::string & name) {
 }
 
 void Codec::add_conv(const std::string & name, bool residual) {
-    const Tensor & w = m_.tensor(name + ".weight");
-    if (w.ne.size() != 3) throw std::runtime_error(name + ".weight is not [in, out, k]");
-    Conv & c = weights_->convs[name];
-    c.in = w.ne[0];
-    c.out = w.ne[1];
-    c.k = w.ne[2];
-    const Tensor & bias = m_.tensor(name + ".bias");
-    const float * b = bias.f32();
-    c.bias.assign(b, b + bias.elements());
-    const Format format = format_for(k_.precision, w.type, name + ".weight");
-    // A residual unit's conv1 runs through the DFT (kernels/spectral.h). Its bins hold 32 C^2 values where the taps
-    // hold 7 C^2: at int8 blk.0's 768 channels too ran the 20 sentences 1.8% faster (RTFx 7.737 to 7.875 under 1.5
-    // CPUs with 2 threads) for a peak 41 MiB higher (897 to 938 MiB), and at f32 its bins would take about 200 MiB
-    // more, so it stays direct (2026-12-16).
-    constexpr int64_t spectral_most = 384;
-    if (residual && c.k == spectral::kWidth && c.in == c.out && c.in % 16 == 0 && c.in <= spectral_most) {
-        std::vector<std::vector<float>> bins = spectral::weights({w.type, w.data, c.in, c.out, c.k});
-        const Format bins_format = format_for(k_.precision, DType::F32, name + ".weight");
-        c.spectrum.resize(spectral::kBins);
-        bool in_place = false;
-        for (int i = 0; i < spectral::kBins; i++) {
-            const int64_t in = spectral::is_real(i) ? c.in : 2 * c.in;
-            k_.pack({DType::F32, bins[(size_t) i].data(), in, c.out, 1}, bins_format, c.spectrum[(size_t) i]);
-            in_place = in_place || c.spectrum[(size_t) i].values == bins[(size_t) i].data();
-        }
-        if (in_place) c.spectrum_values = std::move(bins);
-        c.w.format = format;
-        c.w.in = c.in;
-        c.w.out = c.out;
-        c.w.k = c.k;
-        m_.release(w);
-        return;
-    }
-    k_.pack({w.type, w.data, c.in, c.out, c.k}, format, c.w);
-    if (c.w.values != w.data) m_.release(w);
+    weights_->convs.emplace(name, CodecConv(m_, k_, name, residual));
 }
 
-double Codec::conv1_macs(const Conv & c, int64_t t, int64_t dilation) const {
-    if (c.spectrum.empty()) return (double) t * c.in * c.out * c.k;
-    const spectral::Blocks blocks{t, dilation};
-    int64_t n = 0;
-    for (int64_t p = 0; p < dilation; p++) n += blocks.count(p);
-    return (double) n * (2 + 4 * (spectral::kBins - 2)) * c.in * c.out;
-}
-
-const Codec::Conv & Codec::conv(const std::string & name) const {
+const CodecConv & Codec::conv(const std::string & name) const {
     const auto it = weights_->convs.find(name);
     if (it == weights_->convs.end()) throw std::logic_error(name + " was not loaded");
     return it->second;
@@ -165,9 +122,9 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     if (latent.size() % latent_dim_ != 0) throw std::runtime_error("the latent is not whole frames");
     int64_t t = (int64_t) latent.size() / latent_dim_;
     if (t == 0) return {};
-    const Conv & in_proj = conv("codec.dec.in_proj");
+    const CodecConv & in_proj = conv("codec.dec.in_proj");
     if (in_proj.in != latent_dim_) throw std::runtime_error("codec.dec.in_proj does not read the latent");
-    const Conv & conv_in = conv("codec.dec.conv_in");
+    const CodecConv & conv_in = conv("codec.dec.conv_in");
     const size_t prefix_blocks = (!stage && split_block_ < rates_.size()) ? split_block_ : rates_.size();
     int64_t most = t * std::max(in_proj.out, conv_in.out);
     for (size_t b = 0, s = 1; b < prefix_blocks; b++) {
@@ -184,12 +141,12 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     }
     float * x = buffers_[0].get();
     float * a = buffers_[1].get();
-    auto run = [&](const Conv & c, const float * in, float * y) {
+    auto run = [&](const CodecConv & c, const float * in, float * y) {
         count_macs((double) t * c.in * c.out * c.k);
         k_.conv1d(in, t, c.w, c.bias.data(), 1, y);
     };
     // The snake of `in`, then the convolution; work takes the snake where the products multiply float32.
-    auto snake_run = [&](const Snake & s, const Conv & c, const float * in, float * work, float * y) {
+    auto snake_run = [&](const Snake & s, const CodecConv & c, const float * in, float * work, float * y) {
         count_macs((double) t * c.in * c.out * c.k);
         k_.snake_conv1d(in, t, s, work, c.w, c.bias.data(), 1, y);
     };
@@ -206,7 +163,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     for (size_t b = 0; b < prefix_blocks; b++) {
         if (cancelled && cancelled()) return {};
         const std::string blk = "codec.dec.blk." + std::to_string(b);
-        const Conv & up = conv(blk + ".up");
+        const CodecConv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
         count_macs((double) t * rates_[b] * 2 * c * up.out);
         k_.snake_conv_transpose(x, t, snake(blk + ".snake"), x, up.w, up.bias.data(), rates_[b], a);
@@ -216,16 +173,16 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         ResidualUnit units[kResidualUnits];
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
-            const Conv & conv1 = conv(res + ".conv1"), & conv2 = conv(res + ".conv2");
-            count_macs(conv1_macs(conv1, t, dilation) + (double) t * conv2.in * conv2.out * conv2.k);
+            const CodecConv & conv1 = conv(res + ".conv1"), & conv2 = conv(res + ".conv2");
+            count_macs(conv1.macs(t, dilation) + (double) t * conv2.in * conv2.out * conv2.k);
             units[j] = {snake(res + ".snake1"), &conv1.w, conv1.bias.data(), dilation, snake(res + ".snake2"), &conv2.w,
-                        conv2.bias.data(), conv1.spectrum.empty() ? nullptr : conv1.spectrum.data()};
+                        conv2.bias.data(), conv1.bins()};
         }
         if (k_.residual_units(x, t, units, kResidualUnits, a) == a) std::swap(x, a);
         report(("codec_block" + std::to_string(b)).c_str(), x, c);
     }
 
-    const Conv & out = conv("codec.dec.conv_out");
+    const CodecConv & out = conv("codec.dec.conv_out");
     if (out.out != 1) throw std::runtime_error("codec.dec.conv_out does not give one channel");
     if (prefix_blocks == rates_.size()) {
         std::vector<float> samples((size_t) t);
@@ -239,14 +196,14 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     struct SuffixBlock {
         int64_t rate;
         Snake up_snake;
-        const Conv * up;
+        const CodecConv * up;
         ResidualUnit units[kResidualUnits];
     };
     std::vector<SuffixBlock> suffix;
     int64_t suffix_t = t, suffix_c = c;
     for (size_t b = prefix_blocks; b < rates_.size(); b++) {
         const std::string blk = "codec.dec.blk." + std::to_string(b);
-        const Conv & up = conv(blk + ".up");
+        const CodecConv & up = conv(blk + ".up");
         if (up.in != suffix_c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
         count_macs((double) suffix_t * rates_[b] * 2 * suffix_c * up.out);
         suffix_t *= rates_[b];
@@ -254,10 +211,10 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
         SuffixBlock sb{rates_[b], snake(blk + ".snake"), &up, {}};
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
-            const Conv & conv1 = conv(res + ".conv1"), & conv2 = conv(res + ".conv2");
-            count_macs(conv1_macs(conv1, suffix_t, dilation) + (double) suffix_t * conv2.in * conv2.out * conv2.k);
+            const CodecConv & conv1 = conv(res + ".conv1"), & conv2 = conv(res + ".conv2");
+            count_macs(conv1.macs(suffix_t, dilation) + (double) suffix_t * conv2.in * conv2.out * conv2.k);
             sb.units[j] = {snake(res + ".snake1"), &conv1.w, conv1.bias.data(), dilation, snake(res + ".snake2"), &conv2.w,
-                           conv2.bias.data(), conv1.spectrum.empty() ? nullptr : conv1.spectrum.data()};
+                           conv2.bias.data(), conv1.bins()};
         }
         suffix.push_back(sb);
     }

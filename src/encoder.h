@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "codec-conv.h"
 #include "gguf.h"
 #include "kernels.h"
 
@@ -28,14 +29,7 @@ public:
     int latent_dim() const { return latent_dim_; }
 
 private:
-    struct Conv {
-        Packed w;
-        std::vector<float> taps;  // a strided convolution's two halves joined as the taps of one
-        const float * bias;
-        int64_t in, out, k;
-    };
-
-    void add_conv(const std::string & name);
+    void add_conv(const std::string & name, bool residual = false);
     void add_down(const std::string & name, int64_t stride);
     struct Workspace {
         Pages<float> a, b;
@@ -45,11 +39,11 @@ private:
     Snake snake(const std::string & name) const;
 
     const Gguf & m_;
-    const Kernels & k_;
+    const Kernels k_;  // in f32 at every precision
     int latent_dim_, hop_, sample_rate_;
     int64_t margin_;
     std::vector<int64_t> rates_;
-    std::map<std::string, Conv> convs_;
+    std::map<std::string, CodecConv> convs_;
 };
 
 }  // namespace irodori

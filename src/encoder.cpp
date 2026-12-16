@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 #include "stages.h"
 
@@ -14,7 +15,7 @@ constexpr int64_t kWindow = 100;
 
 }  // namespace
 
-CodecEncoder::CodecEncoder(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels) {
+CodecEncoder::CodecEncoder(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels_at(kernels, Precision::F32)) {
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
     sample_rate_ = (int) m_.u64("speech.sample_rate");
@@ -23,7 +24,7 @@ CodecEncoder::CodecEncoder(const Gguf & model, const Kernels & kernels) : m_(mod
     for (size_t b = 0; b < rates_.size(); b++) {
         const std::string blk = "codec.enc.blk." + std::to_string(b);
         for (int j = 0; j < kResidualUnits; j++) {
-            add_conv(blk + ".res." + std::to_string(j) + ".conv1");
+            add_conv(blk + ".res." + std::to_string(j) + ".conv1", true);
             add_conv(blk + ".res." + std::to_string(j) + ".conv2");
         }
         if (rates_[b] <= 0 || rates_[b] % 2 != 0) throw std::runtime_error("the encoder's rates must be even, as its strided convolutions pad by half");
@@ -42,51 +43,44 @@ CodecEncoder::CodecEncoder(const Gguf & model, const Kernels & kernels) : m_(mod
     }
     reach += (convs_.at("codec.enc.conv_in").k - 1) / 2;
     margin_ = (reach + hop_ - 1) / hop_;
-    const Tensor & mean = m_.tensor("codec.bottleneck.mean.weight");
-    Conv & c = convs_["codec.bottleneck.mean"];
+    const Tensor & mean = m_.tensor("codec.bottleneck.mean.weight"), & bias = m_.tensor("codec.bottleneck.mean.bias");
+    CodecConv & c = convs_["codec.bottleneck.mean"];
     c.in = mean.ne[0];
     c.out = mean.ne[1];
     c.k = 1;
-    c.bias = m_.tensor("codec.bottleneck.mean.bias").f32();
+    c.bias.assign(bias.f32(), bias.f32() + bias.elements());
     k_.pack({mean.type, mean.data, c.in, c.out, 1}, Format::F32, c.w);
     if (c.w.values != mean.data) m_.release(mean);
     if (c.out != latent_dim_) throw std::runtime_error("codec.bottleneck.mean does not give the latent");
 }
 
-void CodecEncoder::add_conv(const std::string & name) {
-    const Tensor & w = m_.tensor(name + ".weight");
-    if (w.ne.size() != 3 || w.type != DType::F32) throw std::runtime_error(name + ".weight is not F32 [in, out, k]");
-    Conv & c = convs_[name];
-    c.in = w.ne[0];
-    c.out = w.ne[1];
-    c.k = w.ne[2];
-    c.bias = m_.tensor(name + ".bias").f32();
-    k_.pack({w.type, w.data, c.in, c.out, c.k}, Format::F32, c.w);
-    if (c.w.values != w.data) m_.release(w);
+void CodecEncoder::add_conv(const std::string & name, bool residual) {
+    if (m_.tensor(name + ".weight").type != DType::F32) throw std::runtime_error(name + ".weight is not F32");
+    convs_.emplace(name, CodecConv(m_, k_, name, residual));
 }
 
 // A convolution of width 2s and stride s padded by s / 2 reads two consecutive frames of s samples of its padded
 // input, which time-major rows of s · C values already are: a width-2 convolution over those rows, its two taps the
 // file's halves.
 void CodecEncoder::add_down(const std::string & name, int64_t stride) {
-    const Tensor & first = m_.tensor(name + ".first");
-    const Tensor & second = m_.tensor(name + ".second");
+    const Tensor & first = m_.tensor(name + ".first"), & second = m_.tensor(name + ".second"), & bias = m_.tensor(name + ".bias");
     if (first.type != DType::F32 || second.type != DType::F32 || first.ne != second.ne || first.ne.size() != 2) {
         throw std::runtime_error(name + "'s halves are not two F32 matrices of one shape");
     }
-    Conv & c = convs_[name];
+    CodecConv & c = convs_[name];
     c.in = first.ne[0];
     c.out = first.ne[1];
     c.k = 2;
     if (c.in % stride != 0) throw std::runtime_error(name + " does not read whole frames of its stride");
-    c.taps.reserve((size_t) (first.elements() + second.elements()));
-    c.taps.assign(first.f32(), first.f32() + first.elements());
-    c.taps.insert(c.taps.end(), second.f32(), second.f32() + second.elements());
+    std::vector<float> taps;
+    taps.reserve((size_t) (first.elements() + second.elements()));
+    taps.assign(first.f32(), first.f32() + first.elements());
+    taps.insert(taps.end(), second.f32(), second.f32() + second.elements());
     m_.release(first);
     m_.release(second);
-    c.bias = m_.tensor(name + ".bias").f32();
-    k_.pack({DType::F32, c.taps.data(), c.in, c.out, 2}, Format::F32, c.w);
-    if (c.w.values != c.taps.data()) std::vector<float>().swap(c.taps);
+    c.bias.assign(bias.f32(), bias.f32() + bias.elements());
+    k_.pack({DType::F32, taps.data(), c.in, c.out, 2}, Format::F32, c.w);
+    if (c.w.values == taps.data()) c.taps = std::move(taps);
 }
 
 // Use the largest window from the start. Growing two buffers after the first, shorter window left another
@@ -94,7 +88,7 @@ void CodecEncoder::add_down(const std::string & name, int64_t stride) {
 CodecEncoder::Workspace CodecEncoder::workspace(int64_t t) const {
     int64_t most = t * convs_.at("codec.enc.conv_in").out;
     for (size_t b = 0; b < rates_.size(); b++) {
-        const Conv & down = convs_.at("codec.enc.blk." + std::to_string(b) + ".down");
+        const CodecConv & down = convs_.at("codec.enc.blk." + std::to_string(b) + ".down");
         t /= rates_[b];
         most = std::max(most, (t + 1) * std::max(down.in, down.out));
     }
@@ -113,12 +107,12 @@ std::vector<float> CodecEncoder::encode_frames(const std::vector<float> & sample
 
 std::vector<float> CodecEncoder::encode_window(const float * samples, int64_t t, Workspace & work) const {
     if (t == 0 || t % hop_ != 0) throw std::logic_error("the encoder takes a whole number of frames");
-    const Conv & input = convs_.at("codec.enc.conv_in"), & output = convs_.at("codec.enc.conv_out");
+    const CodecConv & input = convs_.at("codec.enc.conv_in"), & output = convs_.at("codec.enc.conv_out");
     int64_t c = input.out;
     float * x = work.a.get(), * a = work.b.get();
-    auto run = [&](const Conv & conv, const float * src, int64_t rows, float * dst) {
-        k_.conv1d(src, rows, conv.w, conv.bias, 1, dst);
-        count_macs((double) rows * conv.in * conv.out * conv.k);
+    auto run = [&](const CodecConv & conv, const float * src, int64_t rows, float * dst) {
+        k_.conv1d(src, rows, conv.w, conv.bias.data(), 1, dst);
+        count_macs(conv.macs(rows));
     };
     if (input.in != 1) throw std::logic_error("the encoder takes mono audio");
     run(input, samples, t, x);
@@ -127,15 +121,16 @@ std::vector<float> CodecEncoder::encode_window(const float * samples, int64_t t,
         ResidualUnit units[kResidualUnits];
         for (int j = 0, dilation = 1; j < kResidualUnits; j++, dilation *= 3) {
             const std::string res = blk + ".res." + std::to_string(j);
-            const Conv & first = convs_.at(res + ".conv1"), & second = convs_.at(res + ".conv2");
+            const CodecConv & first = convs_.at(res + ".conv1"), & second = convs_.at(res + ".conv2");
             if (first.in != c || first.out != second.in || second.out != c || second.k != 1) {
                 throw std::logic_error(res + " does not fit the encoder block");
             }
-            units[j] = {snake(res + ".snake1"), &first.w, first.bias, dilation, snake(res + ".snake2"), &second.w, second.bias};
-            count_macs((double) t * c * first.out * (first.k + 1));
+            units[j] = {snake(res + ".snake1"), &first.w, first.bias.data(), dilation, snake(res + ".snake2"), &second.w, second.bias.data(),
+                        first.bins()};
+            count_macs(first.macs(t, dilation) + second.macs(t));
         }
         if (k_.residual_units(x, t, units, kResidualUnits, a) == a) std::swap(x, a);
-        const Conv & down = convs_.at(blk + ".down");
+        const CodecConv & down = convs_.at(blk + ".down");
         const int64_t s = rates_[b], pad = s / 2 * c;
         if (down.in != s * c || t % s != 0) throw std::logic_error(blk + " does not fit the encoder's stride");
         const Snake pre = snake(blk + ".snake");
@@ -147,7 +142,7 @@ std::vector<float> CodecEncoder::encode_window(const float * samples, int64_t t,
         run(down, a, t + 1, x);
         c = down.out;
     }
-    const Conv & mean = convs_.at("codec.bottleneck.mean");
+    const CodecConv & mean = convs_.at("codec.bottleneck.mean");
     if (c != output.in || output.out != mean.in) throw std::logic_error("the encoder's last layers do not fit");
     const Snake pre = snake("codec.enc.snake");
     k_.snake(x, x, t, c, pre.alpha, pre.inv_alpha);
@@ -170,13 +165,15 @@ std::vector<float> CodecEncoder::encode(const std::vector<float> & audio, int64_
     const int64_t start = last < 0 ? 0 : std::max<int64_t>(0, frames - last);
     std::vector<float> latent((size_t) ((frames - start) * latent_dim_));
     if (start == frames) return latent;
-    const int64_t available = frames - std::max<int64_t>(0, start - margin_);
+    // The windows stand at multiples of kWindow whatever `last` is, as a residual unit takes its DFT's blocks from the
+    // start of what it is given: a frame's last bits follow from where its window starts.
+    const int64_t first = start / kWindow * kWindow, available = frames - std::max<int64_t>(0, first - margin_);
     Workspace work = workspace(std::min(available, kWindow + 2 * margin_) * hop_);
-    for (int64_t a = start; a < frames; a += kWindow) {
-        const int64_t b = std::min(frames, a + kWindow);
+    for (int64_t a = first; a < frames; a += kWindow) {
+        const int64_t b = std::min(frames, a + kWindow), kept = std::max(a, start);
         const int64_t from = std::max<int64_t>(0, a - margin_), to = std::min(frames, b + margin_);
         const std::vector<float> got = encode_window(padded.data() + from * hop_, (to - from) * hop_, work);
-        std::copy(got.begin() + (a - from) * latent_dim_, got.begin() + (b - from) * latent_dim_, latent.begin() + (a - start) * latent_dim_);
+        std::copy(got.begin() + (kept - from) * latent_dim_, got.begin() + (b - from) * latent_dim_, latent.begin() + (kept - start) * latent_dim_);
     }
     return latent;
 }

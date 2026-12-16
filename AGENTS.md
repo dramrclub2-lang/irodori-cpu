@@ -89,7 +89,8 @@ Muse. Earlier versions of the model are not read.
   the sets, the first that runs the precision chosen for the CPU. `src/numeric.h`: the rounding to half precision and
   BF16 and the int8 quantization that every set shares, so that the plain kernels multiply the same values.
 - `src/stages.*`: each request stage's time and multiply-adds, which the worker's `end` line gives.
-- `src/codec.*`: the codec's decoder, a sentence's latent to its samples at once.
+- `src/codec.*`: the codec's decoder, a sentence's latent to its samples at once. `src/codec-conv.*`: a convolution of
+  the decoder or the encoder, packed, a residual unit's conv1 as its DFT's bins.
 - `src/dit.*`: the DiT: a sentence's condition keys and values once (`prepare`), a continuation's history among them
   with its keys turned to its patches' positions, the time condition and its AdaLN modulation once per time, and the
   velocity of a step for each guided branch, the branches as rows of one pass.

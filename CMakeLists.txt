@@ -20,6 +20,7 @@ option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
 add_library(irodori STATIC
     src/gguf.cpp
     src/codec.cpp
+    src/codec-conv.cpp
     src/dit.cpp
     src/linear.cpp
     src/speaker.cpp
