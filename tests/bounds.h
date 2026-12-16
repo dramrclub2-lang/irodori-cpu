@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <string>
 
 #include "gguf.h"
 #include "kernels.h"
@@ -41,6 +42,18 @@ inline Bounds bounds_for(Precision p, const Gguf & model, Precision attention = 
         case Precision::Int8: return {20, 18, attention == Precision::BF16 ? 6.0 : 8.0, any, any};
     }
     return {};
+}
+
+/**
+ * The SNR the checks hold a latent encoder's states to, the speaker's and the prefix's, which run f32 at every
+ * precision on the file's weights. The official speaker encoder itself, its weights rounded to half precision as the
+ * file holds them, gave 35.3 dB on the dump mf-hai, one patch at 17 dB (2026-12-11), and Q8_0's weights put ours at
+ * 26.9 dB; the prefix encoder, the same architecture with its own weights, came 72.8 to 74.3 dB from the official on
+ * the continuation dumps of both models with the F16 files and the plain kernels (2026-12-16). A wrong operation falls
+ * far below.
+ */
+inline double latent_encoder_bound(const Gguf & model, const std::string & name) {
+    return model.tensor(name + ".blk.0.attn_q").type == DType::Q8_0 ? 20 : 30;
 }
 
 }  // namespace irodori

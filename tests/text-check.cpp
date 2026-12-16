@@ -167,10 +167,20 @@ int main(int argc, char ** argv) {
                     std::printf("  normalized text: %s\n", ours == normalized ? "equal" : ("DIFFERS: " + ours + " / " + normalized).c_str());
                     ok = ok && ours == normalized;
                 }
+                // A continuation's model reads its original text and its text joined.
+                std::string original;
+                const bool continuation = std::filesystem::exists(dir + "/continuation_latent.npy") && json_string(meta, "original_text", original);
+                const std::string conditioned = continuation ? join_texts(original, text) : normalize_text(text);
                 if (std::filesystem::exists(dir + "/input_ids.npy")) {
-                    const std::vector<int32_t> ids = encoder.tokens(text), official = read_ids(dir + "/input_ids.npy");
-                    std::printf("  ids (%zu): %s\n", ids.size(), ids == official ? "equal" : ("DIFFER:" + show(ids) + " /" + show(official)).c_str());
+                    const std::vector<int32_t> ids = encoder.ids(conditioned, encoder.max_tokens(), "the text"), official = read_ids(dir + "/input_ids.npy");
+                    std::printf("  %sids (%zu): %s\n", continuation ? "joined " : "", ids.size(),
+                                ids == official ? "equal" : ("DIFFER:" + show(ids) + " /" + show(official)).c_str());
                     ok = ok && ids == official;
+                }
+                if (continuation && std::filesystem::exists(dir + "/duration_ids.npy")) {
+                    const bool equal = encoder.tokens(text) == read_ids(dir + "/duration_ids.npy");
+                    std::printf("  the text's own ids: %s\n", equal ? "equal" : "DIFFER");
+                    ok = ok && equal;
                 }
                 checked = true;
             }
@@ -214,9 +224,10 @@ int main(int argc, char ** argv) {
                 const std::string base = dir + "/" + part.name;
                 if (!std::filesystem::exists(base + "_ids.npy")) continue;
                 const std::vector<int32_t> official_ids = read_ids(base + "_ids.npy");
-                std::string source;
+                std::string source, original;
                 if (part.condition == Condition::Text && json_string(meta, "text", source)) {
-                    const std::optional<std::string> untagged = strip_tags(normalize_text(source));
+                    const bool continuation = std::filesystem::exists(dir + "/continuation_latent.npy") && json_string(meta, "original_text", original);
+                    const std::optional<std::string> untagged = strip_tags(continuation ? join_texts(original, source) : normalize_text(source));
                     const std::vector<int32_t> ids = untagged ? encoder.ids(*untagged, encoder.max_tokens(), "the text") : std::vector<int32_t>();
                     std::printf("  untagged ids (%zu): %s\n", ids.size(), ids == official_ids ? "equal" : "DIFFER");
                     ok = ok && ids == official_ids;

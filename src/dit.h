@@ -15,11 +15,14 @@ namespace irodori {
 /**
  * What a sentence's DiT attends to besides the latent, rows of states: the text [T, 512]; v5's text without its tags,
  * for the guidance's branch that leaves them out; the speaker [R, 768] and the noise that takes its place in a branch of
- * the guidance in noise mode; the voice caption and the style [C, 512]. A request without one has none of its rows.
+ * the guidance in noise mode; the voice caption and the style [C, 512]; and a continuation's speech before it, the
+ * prefix encoder's states [P, 768] of its patches of `prefix_patch` frames, whose last frame the latent's first follows
+ * at `target_start`. A request without one has none of its rows.
  */
 struct Conditions {
-    std::vector<float> text, untagged, speaker, speaker_noise, caption, style;
-    int64_t text_tokens = 0, untagged_tokens = 0, speaker_tokens = 0, caption_tokens = 0, style_tokens = 0;
+    std::vector<float> text, untagged, speaker, speaker_noise, caption, style, prefix;
+    int64_t text_tokens = 0, untagged_tokens = 0, speaker_tokens = 0, caption_tokens = 0, style_tokens = 0, prefix_tokens = 0;
+    int64_t prefix_patch = 0, target_start = 0;
 };
 
 /**
@@ -52,16 +55,20 @@ public:
 
     bool meanflow() const { return meanflow_; }
 
-    /** A sentence's keys and values of each condition in every block, which no step changes. */
+    /**
+     * A sentence's keys and values of each condition in every block, which no step changes, and the frame the latent
+     * starts at. The first continuation loads the projections of the prefix.
+     */
     struct Prepared {
-        enum Section { Text, Untagged, Speaker, SpeakerNoise, Caption, Style, Sections };
+        enum Section { Text, Untagged, Speaker, SpeakerNoise, Caption, Style, Prefix, Sections };
         struct Block {
             std::vector<float> k[Sections], v[Sections];  // [tokens, dim] each
         };
         int64_t tokens[Sections] = {};
+        int64_t target_start = 0;
         std::vector<Block> blocks;
     };
-    Prepared prepare(const Conditions & c) const;
+    Prepared prepare(const Conditions & c);
 
     /** Called with each block's output [branches * S, dim], for checks. */
     using Block = std::function<void(int block, const std::vector<float> & x)>;
@@ -93,8 +100,9 @@ private:
     float eps_, theta_;
     Linears linears_;
     std::map<std::pair<float, float>, std::vector<Modulation>> modulations_;
-    int64_t rope_frames_ = 0;
-    std::vector<float> rope_;  // cached interleaved [cos, sin] pairs for [rope_frames_, head_dim]
+    bool prefix_loaded_ = false;
+    int64_t rope_frames_ = 0, rope_start_ = 0;
+    std::vector<float> rope_;  // cached interleaved [cos, sin] pairs for frames [rope_start_, rope_start_ + rope_frames_), head_dim
     // Step work buffers kept between steps and sentences to avoid faulting ~15 MB of pages per step.
     std::vector<float> buf_y_, buf_h_, buf_q_, buf_k_, buf_v_, buf_g_, buf_a_, buf_u_;
 };

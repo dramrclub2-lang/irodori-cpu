@@ -8,7 +8,9 @@
 #endif
 
 #include "error.h"
+#include "loudness.h"
 #include "parallel.h"
+#include "resample.h"
 #include "text-normalizer.h"
 
 namespace irodori {
@@ -94,6 +96,13 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
         style_max_tokens_ = (int64_t) m_.u64("irodori-tts.style.max_tokens");
     }
     if (!m_.boolean("irodori-tts.duration.null_speaker")) throw std::runtime_error("the model has no null speaker, which the voice none speaks with");
+    continues_ = m_.boolean("irodori-tts.prefix_condition");
+    if (continues_) {
+        prefix_max_frames_ = (int64_t) m_.u64("irodori-tts.prefix.max_frames");
+        clip_frames_ = (int64_t) m_.u64("irodori-tts.prefix.clip_frames");
+        decode_frames_ = (int64_t) m_.u64("irodori-tts.prefix.decode_frames");
+        prefix_lufs_ = m_.f64("irodori-tts.prefix.lufs");
+    }
     if (!low_memory_) {
         duration_.emplace(model, kernels);
         dit_.emplace(model, dit_k_);
@@ -120,7 +129,7 @@ void Synthesizer::release_speaker_encoder() {
 }
 
 Voice Synthesizer::voice_from_latent(const std::vector<float> & latent) const {
-    if (!speaker_) speaker_.emplace(m_, k_);
+    if (!speaker_) speaker_.emplace(m_, k_, "speaker");
     Voice v;
     v.speaker = speaker_->encode(latent);
     v.tokens = (int64_t) v.speaker.size() / speaker_->dim();
@@ -145,6 +154,26 @@ Voice Synthesizer::load_voice(const std::string & path) const {
     return voice_from_latent(std::vector<float>(t.f32(), t.f32() + t.elements()));
 }
 
+std::vector<float> Synthesizer::encode_history(const Preceding & p, const std::function<int64_t(int64_t)> & last, int64_t & total) {
+    if (!p.latent.empty()) {
+        total = (int64_t) p.latent.size() / latent_dim_;
+        return std::vector<float>(p.latent.end() - (std::ptrdiff_t) (std::min(total, last(total)) * latent_dim_), p.latent.end());
+    }
+    // The runtime's codec.encode_waveform(): resampled to the codec's rate, brought to its loudness over the whole, and
+    // encoded, of which only the frames the request reads are, at most the history the model keeps.
+    const std::vector<float> audio = normalize_loudness(Resampler(p.sample_rate, sample_rate_)(p.samples), sample_rate_, prefix_lufs_);
+    // The runtime pads the audio by reflection to whole frames, which needs more samples than the padding.
+    if ((int64_t) audio.size() * 2 <= codec_hop_) {
+        throw RequestError("invalid_argument", "the audio a continuation follows is " + std::to_string(audio.size()) + " samples at " +
+                                                   std::to_string(sample_rate_) + " Hz, shorter than half a frame of the codec; give at least " +
+                                                   std::to_string(codec_hop_ / 2 + 1),
+                           "audio");
+    }
+    total = ((int64_t) audio.size() + codec_hop_ - 1) / codec_hop_;
+    if (!encoder_) encoder_.emplace(m_, k_);
+    return encoder_->encode(audio, last(total));
+}
+
 Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice, const Audio & send) {
     if (r.cancelled && r.cancelled()) return {};
     // The request's settings, checked as speech.cpp's Synthesizer::check() checks them, before any work.
@@ -160,6 +189,28 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
                            "voice_caption");
     }
     const std::string style = has_style() ? caption_text(r.style, style_prefix_) : "";
+    // A continuation takes its audio and the text of it together, as speech.cpp's request and Synthesizer::check()
+    // take them.
+    const bool continuation = r.preceding != nullptr;
+    if (continuation && !continues_) throw RequestError("unsupported", "this model continues no speech; give it a text alone", "audio");
+    if (!continuation && !r.original_text.empty()) {
+        throw RequestError("invalid_argument",
+                           "original_text is the text of the audio the speech continues; give that audio as well, or leave out original_text", "audio");
+    }
+    if (continuation) {
+        if (r.preceding->samples.empty() && r.preceding->latent.empty()) throw RequestError("invalid_argument", "the audio has no samples; give at least one", "audio");
+        if (r.preceding->latent.empty()) {
+            try {
+                Resampler(r.preceding->sample_rate, sample_rate_);
+            } catch (const std::invalid_argument & e) {
+                throw RequestError("invalid_argument", e.what(), "audio");
+            }
+        }
+        if (r.original_text.empty()) throw RequestError("invalid_argument", "the speech continues the request's audio; give its text as original_text", "original_text");
+        if (normalize_text(r.original_text).empty()) {
+            throw RequestError("invalid_argument", "a continuation takes the text of the audio it follows; give original_text", "original_text");
+        }
+    }
     const TailCut tail = r.tail ? *r.tail : tail_;
     if (tail.keep) {
         const char * idle = tail.window != tail_.window                 ? "tail_window_size"
@@ -169,22 +220,33 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
         if (idle) throw RequestError("invalid_argument", std::string("keep_tail leaves the tail uncut, so ") + idle + " has no effect; leave out one of them", idle);
     }
     const int steps = r.steps > 0 ? r.steps : sampler_config_.default_steps;
-    check_length_options(length_limits_, r.length);
+    check_length_options(length_limits_, r.length, continuation);
     const std::string normalized = normalize_text(r.text);
     if (normalized.empty()) throw RequestError("invalid_argument", "the text is empty after normalization; give a text to speak", "text");
-    const std::optional<std::string> untagged = !meanflow() && tags_ ? strip_tags(normalized) : std::nullopt;
+    // A continuation's model reads the original text and the text joined, and the tags' branch that text without its tags.
+    const std::string conditioned = continuation ? join_texts(r.original_text, r.text) : normalized;
+    const std::optional<std::string> untagged = !meanflow() && tags_ ? strip_tags(conditioned) : std::nullopt;
     const Guidance guidance = meanflow() ? Guidance{} : Sampler::check(sampler_config_, r.guidance ? *r.guidance : sampler_config_.guidance, steps,
                                                                        {reference, !caption.empty(), !style.empty(), untagged.has_value()});
 
     Result out;
     auto t0 = std::chrono::steady_clock::now();
     std::optional<StageScope> scope(std::in_place, out.stages, Stage::Text);
-    const std::vector<int32_t> ids = text_.ids(normalized, text_.max_tokens(), "the text");
-    out.tokens = (int64_t) ids.size();
+    const std::vector<int32_t> own = text_.ids(normalized, text_.max_tokens(), "the text");
+    out.tokens = (int64_t) own.size();
+    const std::vector<int32_t> ids =
+        continuation ? text_.ids(conditioned, text_.max_tokens(), "the original text and the text together", "original_text") : own;
     Conditions c;
     c.text = text_.encode(ids);
     if (r.cancelled && r.cancelled()) return {};
-    c.text_tokens = out.tokens;
+    c.text_tokens = (int64_t) ids.size();
+    // The original text alone, whose frames a continuation's length leaves out.
+    std::vector<int32_t> before;
+    std::vector<float> before_state;
+    if (continuation && !r.length.fixed()) {
+        before = text_.ids(normalize_text(r.original_text), text_.max_tokens(), "the original text", "original_text");
+        before_state = text_.encode(before);
+    }
     if (untagged && Sampler::tags_guided(guidance)) {
         // The text without its tags, for the branch of the guidance that leaves them out.
         const std::vector<int32_t> u = text_.ids(*untagged, text_.max_tokens(), "the text without its tags");
@@ -222,15 +284,55 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     if (!duration_) duration_.emplace(m_, k_);
     if (!r.length.fixed()) {
         // The speaker's summary is its condition's first row, or the learned null speaker without a reference.
-        predicted = Duration::sum(duration_->token_frames(ids, c.text, reference ? voice.speaker.data() : nullptr, c.caption, c.style));
+        const float * summary = reference ? voice.speaker.data() : nullptr;
+        predicted = Duration::sum(duration_->token_frames(ids, c.text, summary, c.caption, c.style));
+        // The runtime predicts a continuation's length from its text alone, which falls short of the speech the model
+        // makes of it after the audio it follows: speech.cpp measured a paragraph's later sentences run past it and its
+        // last go unspoken (CER 1.76% against 0.26%, v5-Small, 2026-12). The frames the predictor gives the two texts
+        // joined, less those of the original text alone, are speech.cpp's length, which lost no sentence.
+        if (continuation) predicted -= Duration::sum(duration_->token_frames(before, before_state, summary, c.caption, c.style));
     }
-    const Length length = duration_->length(r.length, predicted);
+    const Length length = duration_->length(r.length, predicted, continuation);
     if (low_memory_) {
         duration_.reset();
         trim_memory();
     }
     out.frames = length.frames;
     if (r.cancelled && r.cancelled()) return {};
+
+    // The most recent history the model keeps, and of it what fits the training clip with the new speech, as the
+    // runtime's _load_history() and _crop_histories() keep them.
+    // The latent's last frames that the prefix encoder and the codec read, the history.
+    std::vector<float> history;
+    int64_t context = 0;
+    if (continuation) {
+        scope.emplace(out.stages, Stage::History);
+        int64_t kept = 0;
+        const auto needed = [&](int64_t total) {
+            const int64_t recent = std::min(total, prefix_max_frames_);
+            kept = std::max<int64_t>(0, std::min(recent, clip_frames_ - length.frames));
+            // The runtime decodes a continuation after the last second of its history, which the decoder's receptive
+            // field reaches, and leaves that second out of the audio.
+            context = std::min(recent, decode_frames_);
+            return std::max(kept, context);
+        };
+        int64_t total = 0;
+        history = encode_history(*r.preceding, needed, total);
+        if (kept > 0) {
+            if (!prefix_) prefix_.emplace(m_, k_, "prefix");
+            c.prefix = prefix_->states(std::vector<float>(history.end() - (std::ptrdiff_t) (kept * latent_dim_), history.end()));
+            c.prefix_tokens = (int64_t) c.prefix.size() / prefix_->dim();
+            c.prefix_patch = prefix_->patch_size();
+        }
+        c.target_start = kept;
+        if (low_memory_) {
+            prefix_.reset();
+            encoder_.reset();
+            if (k_.release_scratch) parallel_each([&](int64_t) { k_.release_scratch(); });
+            trim_memory();
+        }
+        if (r.cancelled && r.cancelled()) return {};
+    }
 
     scope.emplace(out.stages, Stage::Prepare);
     const size_t n = (size_t) length.frames * latent_dim_, m = guidance.speaker_noise ? voice.speaker.size() : 0;
@@ -273,16 +375,22 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
     const int decoded = std::min(length.frames, (int) ((samples + codec_->hop() - 1) / codec_->hop()) + codec_->reach());
     x.resize((size_t) decoded * latent_dim_);
-    int64_t sent = 0;
+    if (context > 0) x.insert(x.begin(), history.end() - (std::ptrdiff_t) (context * latent_dim_), history.end());
+    const int64_t skip = context * codec_->hop();
+    int64_t sent = 0, skipped = 0;
     Codec::Emit emit;
     if (send) {
         emit = [&](const float * p, int64_t n) {
-            n = std::min(n, samples - sent);
+            const int64_t drop = std::min(n, skip - skipped);
+            skipped += drop;
+            p += drop;
+            n = std::min(n - drop, samples - sent);
             if (n > 0) send(p, n);
             sent += std::max<int64_t>(n, 0);
         };
     }
     out.samples = codec_->decode(x, nullptr, emit, r.cancelled);
+    if (skip > 0) out.samples.erase(out.samples.begin(), out.samples.begin() + (std::ptrdiff_t) std::min<int64_t>(skip, (int64_t) out.samples.size()));
     if (low_memory_) {
         codec_->release_buffers();
         codec_.reset();

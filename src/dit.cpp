@@ -11,11 +11,13 @@
 namespace irodori {
 
 /*
- * The latent attends to itself, then to the text (or the text without its tags), the speaker, the voice caption and the
- * style, in one softmax over the concatenated keys. Each head's query and key get their own RMSNorm; RoPE on
- * neighbouring pairs turns only the first half of the heads, since the official model splits the head axis rather than
- * the channels. The conditions' keys carry no position. The branches of a step share every matrix product, as rows of
- * one batch, and part only in the keys each attends to.
+ * The latent attends to itself, then to the text (or the text without its tags), the speaker, the voice caption, the
+ * style and a continuation's preceding speech, in one softmax over the concatenated keys. Each head's query and key get
+ * their own RMSNorm; RoPE on neighbouring pairs turns only the first half of the heads, since the official model splits
+ * the head axis rather than the channels: the latent's own queries and keys at their frames, which follow the preceding
+ * speech's, and the preceding speech's keys at each patch's first frame. The other conditions' keys carry no position.
+ * Every branch attends to the preceding speech. The branches of a step share every matrix product, as rows of one batch,
+ * and part only in the keys each attends to.
  */
 
 namespace {
@@ -32,7 +34,12 @@ std::vector<float> timestep_embedding(float t, int64_t dim) {
     return out;
 }
 
-const char * const kSectionWeights[] = {"text", "text", "speaker", "speaker", "caption", "style"};
+const char * const kSectionWeights[] = {"text", "text", "speaker", "speaker", "caption", "style", "prefix"};
+
+/** RoPE's angle of pair j of a head of `head_dim` at position `at`, as the DiT's table and the prefix's keys take it. */
+float rope_angle(float theta, int64_t j, int64_t head_dim, int64_t at) {
+    return (float) at * std::pow(theta, -2.0f * (float) j / (float) head_dim);
+}
 
 }  // namespace
 
@@ -128,16 +135,25 @@ const std::vector<Dit::Modulation> & Dit::modulation(float t, float delta) {
     return modulations_.emplace(key, std::move(mods)).first->second;
 }
 
-Dit::Prepared Dit::prepare(const Conditions & c) const {
+Dit::Prepared Dit::prepare(const Conditions & c) {
     Prepared p;
-    const std::vector<float> * rows[] = {&c.text, &c.untagged, &c.speaker, &c.speaker_noise, &c.caption, &c.style};
+    const std::vector<float> * rows[] = {&c.text, &c.untagged, &c.speaker, &c.speaker_noise, &c.caption, &c.style, &c.prefix};
     const int64_t tokens[] = {c.text_tokens, c.untagged_tokens, c.speaker_tokens, c.speaker_noise.empty() ? 0 : c.speaker_tokens,
-                              c.caption_tokens, c.style_tokens};
+                              c.caption_tokens, c.style_tokens, c.prefix_tokens};
     for (int s = 0; s < Prepared::Sections; s++) {
         p.tokens[s] = tokens[s];
         if (tokens[s] > 0 && !m_.has_tensor("dit.blk.0.attn_k_" + std::string(kSectionWeights[s]))) {
             throw std::logic_error(std::string("the DiT has no keys of the ") + kSectionWeights[s] + " condition");
         }
+    }
+    p.target_start = c.target_start;
+    if (c.prefix_tokens > 0 && !prefix_loaded_) {
+        for (int64_t i = 0; i < layers_; i++) {
+            const std::string b = "dit.blk." + std::to_string(i) + ".";
+            linears_.add(b + "attn_k_prefix");
+            linears_.add(b + "attn_v_prefix");
+        }
+        prefix_loaded_ = true;
     }
     const int64_t head_dim = dim_ / heads_;
     for (int64_t i = 0; i < layers_; i++) {
@@ -154,6 +170,18 @@ Dit::Prepared Dit::prepare(const Conditions & c) const {
             for (int64_t r = 0; r < n * heads_; r++) {
                 for (int64_t d = 0; d < head_dim; d++) ks[(size_t) (r * head_dim + d)] *= k_norm[(r % heads_) * head_dim + d];
             }
+            if (s != Prepared::Prefix) continue;
+            for (int64_t t = 0; t < n; t++) {
+                for (int64_t h = 0; h < heads_ / 2; h++) {
+                    float * v = &ks[(size_t) ((t * heads_ + h) * head_dim)];
+                    for (int64_t j = 0; j < head_dim / 2; j++) {
+                        const float angle = rope_angle(theta_, j, head_dim, t * c.prefix_patch);
+                        const float cs = std::cos(angle), sn = std::sin(angle), x0 = v[2 * j], x1 = v[2 * j + 1];
+                        v[2 * j] = x0 * cs - x1 * sn;
+                        v[2 * j + 1] = x0 * sn + x1 * cs;
+                    }
+                }
+            }
         }
         p.blocks.push_back(std::move(block));
     }
@@ -167,20 +195,20 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
     const int64_t head_dim = dim_ / heads_, half = heads_ / 2, nb = (int64_t) branches.size(), rows_all = nb * s;
     const float attention_scale = 1.0f / std::sqrt((float) head_dim);
 
-    // RoPE's angles, cached for the sentence's frame count: interleaved [cos, sin] for pair j at frame f.
-    if (rope_frames_ != s) {
+    // RoPE's angles, cached for the sentence's frames: interleaved [cos, sin] for pair j at the latent's frame f, which
+    // follows a continuation's preceding speech.
+    if (rope_frames_ != s || rope_start_ != p.target_start) {
         rope_.resize((size_t) (s * head_dim));
-        std::vector<float> freq((size_t) (head_dim / 2));
-        for (int64_t j = 0; j < head_dim / 2; j++) freq[(size_t) j] = std::pow(theta_, -2.0f * (float) j / (float) head_dim);
         for (int64_t f = 0; f < s; f++) {
             float * rp = &rope_[(size_t) (f * head_dim)];
             for (int64_t j = 0; j < head_dim / 2; j++) {
-                const float angle = (float) f * freq[(size_t) j];
+                const float angle = rope_angle(theta_, j, head_dim, p.target_start + f);
                 rp[2 * j] = std::cos(angle);
                 rp[2 * j + 1] = std::sin(angle);
             }
         }
         rope_frames_ = s;
+        rope_start_ = p.target_start;
     }
     auto rows = [&](const auto & f) {
         parallel_for((rows_all + 15) / 16, [&](int64_t c) {
@@ -197,6 +225,7 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
         if (br.speaker == Branch::Speaker::Noise) list.push_back(Prepared::SpeakerNoise);
         if (br.caption) list.push_back(Prepared::Caption);
         if (br.style) list.push_back(Prepared::Style);
+        if (p.tokens[Prepared::Prefix] > 0) list.push_back(Prepared::Prefix);
         if (br.speaker == Branch::Speaker::Noise && p.tokens[Prepared::SpeakerNoise] == 0) throw std::logic_error("a branch attends to speaker noise that was not given");
     }
 

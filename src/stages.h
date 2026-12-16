@@ -8,11 +8,12 @@ namespace irodori {
 /**
  * A request's stages, whose time and multiply-adds bench/ divides by the host's peak. The multiply-adds are those of
  * the matrix products and the attention's two products; the element-wise work (norms, activations, softmax, snake) is
- * not counted.
+ * not counted. A continuation's history is its preceding speech to the prefix encoder's states: resampled, brought to
+ * the codec's loudness, encoded by the codec's encoder and then by the prefix encoder.
  */
-enum class Stage { Text, Duration, Prepare, Sampling, Codec, None };
-constexpr int kStages = 5;
-constexpr const char * kStageNames[kStages] = {"text", "duration", "prepare", "sampling", "codec"};
+enum class Stage { Text, Duration, Prepare, Sampling, Codec, History, None };
+constexpr int kStages = 6;
+constexpr const char * kStageNames[kStages] = {"text", "duration", "prepare", "sampling", "codec", "history"};
 
 struct StageCounts {
     double seconds[kStages] = {};

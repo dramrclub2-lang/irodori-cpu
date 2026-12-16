@@ -1,6 +1,6 @@
 // Checks the DiT and the sampler against the official implementation on dumps of speech.cpp's
-// reference/irodori-tts-v5/dump.py, from the dump's conditions (text, text without tags, speaker, voice caption, style
-// and the speaker's noise): the time condition, the branches of each step and the DiT's output for each against the
+// reference/irodori-tts-v5/dump.py, from the dump's conditions (text, text without tags, speaker, voice caption, style,
+// a continuation's prefix states and the frame its latent starts at, and the speaker's noise): the time condition, the branches of each step and the DiT's output for each against the
 // official's, the velocity after the guidance from the official latent before it, the blocks of the first step, and the
 // latent sampled from the dump's noise through every step.
 // IRODORI_KERNELS=plain runs the plain kernels, IRODORI_PRECISION=bf16 or int8 that precision.
@@ -80,6 +80,11 @@ int main(int argc, char ** argv) {
             condition(dir + "/speaker_state.npy", c.speaker, c.speaker_tokens);
             condition(dir + "/caption_state.npy", c.caption, c.caption_tokens);
             condition(dir + "/style_state.npy", c.style, c.style_tokens);
+            condition(dir + "/prefix_state.npy", c.prefix, c.prefix_tokens);
+            if (c.prefix_tokens > 0) {
+                c.prefix_patch = (int64_t) model.u64("irodori-tts.prefix.patch_size");
+                c.target_start = read_npy(dir + "/prefix_latent.npy").shape[0];
+            }
             // The guidance as the runtime runs it for the conditions the request has.
             const Guidance g = dit.meanflow() ? Guidance{}
                                               : sampler.check(guidance_of(sampler.guidance(), meta.options()), (int) meta.number("steps"),
@@ -96,9 +101,9 @@ int main(int argc, char ** argv) {
             const Npy outs = std::filesystem::exists(dir + "/dit_branches.npy") ? read_npy(dir + "/dit_branches.npy") : Npy{};
             const int64_t s = noise.shape[0], steps = ts.shape[0];
             const size_t n = (size_t) (s * noise.shape[1]);
-            std::printf("%s: %lld frames, %lld text, %lld untagged, %lld speaker, %lld caption and %lld style tokens, %lld steps\n", dir.c_str(),
-                        (long long) s, (long long) c.text_tokens, (long long) c.untagged_tokens, (long long) c.speaker_tokens,
-                        (long long) c.caption_tokens, (long long) c.style_tokens, (long long) steps);
+            std::printf("%s: %lld frames, %lld text, %lld untagged, %lld speaker, %lld caption, %lld style and %lld prefix tokens, %lld steps\n",
+                        dir.c_str(), (long long) s, (long long) c.text_tokens, (long long) c.untagged_tokens, (long long) c.speaker_tokens,
+                        (long long) c.caption_tokens, (long long) c.style_tokens, (long long) c.prefix_tokens, (long long) steps);
             const Dit::Prepared p = dit.prepare(c);
             // The schedule the official run took, which the sampler's own must give.
             std::vector<float> times(ts.data.begin(), ts.data.end());

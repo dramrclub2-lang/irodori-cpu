@@ -1,7 +1,10 @@
-// Checks the speaker encoder and the duration predictor against the official implementation on dumps of speech.cpp's
-// reference/irodori-tts-v5/dump.py: the speaker condition from the dump's reference latent, and each token's frames
-// predicted from the dump's text state, that condition (or the null speaker) and the voice caption's and style's states,
-// tags and spans included, against the official's and the length the official run sampled.
+// Checks the speaker encoder, the prefix encoder and the duration predictor against the official implementation on dumps
+// of speech.cpp's reference/irodori-tts-v5/dump.py: the speaker condition from the dump's reference latent; a
+// continuation's prefix states from the history the official kept (prefix_latent); and each token's frames predicted
+// from the dump's text state, that condition (or the null speaker) and the voice caption's and style's states, tags and
+// spans included, against the official's and the length the official run sampled. The runtime predicts a
+// continuation's length from its text alone, whose state the dump does not hold, so ours encodes it from the official
+// ids; the length irodori-cpu gives a continuation, the joined texts' less the original's, is printed beside it.
 //
 // usage: voice-check <model.gguf> <dump dir>...
 
@@ -9,12 +12,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <string>
 
+#include "bounds.h"
 #include "duration.h"
 #include "meta.h"
 #include "npy.h"
 #include "speaker.h"
+#include "text-encoder.h"
+#include "text-normalizer.h"
 
 using namespace irodori;
 
@@ -32,8 +39,10 @@ int main(int argc, char ** argv) {
     try {
         const Kernels kernels = kernels_from_env();
         const Gguf model(argv[1]);
-        const SpeakerEncoder speaker(model, kernels);
+        const LatentEncoder speaker(model, kernels, "speaker");
         const Duration duration(model, kernels);
+        const TextEncoder text(model, kernels);
+        std::optional<LatentEncoder> prefix;
         bool ok = true;
         for (int a = 2; a < argc; a++) {
             const std::string dir = argv[a];
@@ -46,15 +55,24 @@ int main(int argc, char ** argv) {
                 if (state.size() != official.size()) throw std::runtime_error("the speaker condition is not as large as the official");
                 const double d = snr(state.data(), official.data(), state.size());
                 std::printf("  speaker condition SNR %6.1f dB\n", d);
-                // The official encoder itself, its weights rounded to half precision as the file holds them, gave 35.3 dB
-                // on the dump mf-hai, one patch at 17 dB (2026-12-11), and Q8_0's weights put ours at 26.9 dB; a wrong
-                // operation falls far below.
-                ok = ok && d > (model.tensor("speaker.blk.0.attn_q").type == DType::Q8_0 ? 20 : 30);
+                ok = ok && d > latent_encoder_bound(model, "speaker");
+            }
+            const bool continuation = std::filesystem::exists(dir + "/prefix_latent.npy");
+            if (continuation) {
+                if (!prefix) prefix.emplace(model, kernels, "prefix");
+                const Npy history = read_npy(dir + "/prefix_latent.npy");
+                const std::vector<float> ours = prefix->states(history.data), official = read_npy(dir + "/prefix_state.npy").data;
+                if (ours.size() != official.size()) throw std::runtime_error("the prefix states are not as many as the official");
+                const double d = snr(ours.data(), official.data(), ours.size());
+                std::printf("  prefix states of %lld frames: SNR %6.1f dB\n", (long long) history.shape[0], d);
+                ok = ok && d > latent_encoder_bound(model, "prefix");
             }
             if (!std::filesystem::exists(dir + "/duration_token_frames.npy")) continue;
             const std::vector<int32_t> ids = read_ids(dir + "/duration_ids.npy");
-            const std::vector<float> frames = duration.token_frames(ids, read_npy(dir + "/text_state.npy").data, state.empty() ? nullptr : state.data(),
-                                                                    optional(dir + "/caption_state.npy"), optional(dir + "/style_state.npy"));
+            const float * summary = state.empty() ? nullptr : state.data();
+            const std::vector<float> caption = optional(dir + "/caption_state.npy"), style = optional(dir + "/style_state.npy");
+            const std::vector<float> frames =
+                duration.token_frames(ids, continuation ? text.encode(ids) : read_npy(dir + "/text_state.npy").data, summary, caption, style);
             const std::vector<float> official_frames = read_npy(dir + "/duration_token_frames.npy").data;
             if (frames.size() != official_frames.size()) throw std::runtime_error("the tokens' frames are not as many as the official");
             double worst = 0;
@@ -64,11 +82,18 @@ int main(int argc, char ** argv) {
             const Values length = meta.length();
             if (length.count("duration_scale")) o.duration_scale = std::get<double>(length.at("duration_scale"));
             if (length.count("speed")) o.speed = std::get<double>(length.at("speed"));
-            const int ours = duration.length(o, sum).frames;
+            const int ours = duration.length(o, sum, continuation).frames;
             const long official = (long) meta.number("latent_frames");
             const double d = snr(frames.data(), official_frames.data(), frames.size());
             std::printf("  duration: %zu tokens' frames SNR %.1f dB, each within %.4f; sum %.4f (official %.4f), %d frames; the official sampled %ld\n",
                         frames.size(), d, worst, sum, official_sum, ours, official);
+            if (continuation) {
+                const std::vector<int32_t> joined = read_ids(dir + "/input_ids.npy");
+                const std::vector<int32_t> before = text.tokens(meta.text("original_text"));
+                const float context = Duration::sum(duration.token_frames(joined, read_npy(dir + "/text_state.npy").data, summary, caption, style)) -
+                                      Duration::sum(duration.token_frames(before, text.encode(before), summary, caption, style));
+                std::printf("  the joined texts' frames less the original text's: %.4f, %d frames\n", context, duration.length(o, context, true).frames);
+            }
             // The speaker condition's rounding moves the sum by a tenth of a frame, which may cross a rounding; a wrong
             // rate of a scope or frames of a span move a token's frames by far more.
             ok = ok && std::abs(ours - official) <= 1 && d > 30;

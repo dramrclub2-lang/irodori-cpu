@@ -22,13 +22,20 @@ struct LengthOptions {
     bool fixed() const { return seconds > 0; }
 };
 
-/** Length bounds read from GGUF metadata alone, for up-front validation without loading Duration weights. */
+/**
+ * Length bounds read from GGUF metadata alone, for up-front validation without loading Duration weights. A
+ * continuation's speech and the history before it share the training clip, so the runtime's _load_history() lowers a
+ * continuation's longest length to leave room for the shortest history.
+ */
 struct LengthLimits {
     double min_seconds = 0, max_seconds = 0, min_speed = 0, max_speed = 0;
+    double continued_max_seconds = 0;  // 0 for a file that continues no speech
+
+    double longest(bool continuation) const { return continuation ? continued_max_seconds : max_seconds; }
 };
 
 LengthLimits read_length_limits(const Gguf & model);
-void check_length_options(const LengthLimits & limits, const LengthOptions & options);
+void check_length_options(const LengthLimits & limits, const LengthOptions & options, bool continuation = false);
 
 /** The latent's frames, and the samples its audio is cut to before the cut where the latent goes flat. */
 struct Length {
@@ -71,14 +78,15 @@ public:
     TokenLayout layout(const std::vector<int32_t> & ids) const;
 
     /** Throws RequestError, naming the option, unless the runtime takes `options` as given. */
-    void check(const LengthOptions & options) const;
+    void check(const LengthOptions & options, bool continuation = false) const;
 
     /**
      * The length for checked options: fixed seconds, or the predicted sum through the runtime's float32 log1p and
-     * expm1, scaled and rounded to the nearest frame. A prediction past the longest length is refused rather than
-     * squeezed into it, where it loses words; at the model's own rate a shorter one is raised to the shortest length.
+     * expm1, scaled and rounded to the nearest frame. A prediction past the longest length, a continuation's being
+     * shorter, is refused rather than squeezed into it, where it loses words; at the model's own rate a shorter one is
+     * raised to the shortest length.
      */
-    Length length(const LengthOptions & options, float predicted_sum) const;
+    Length length(const LengthOptions & options, float predicted_sum, bool continuation = false) const;
 
 private:
     const Gguf & m_;
@@ -88,7 +96,7 @@ private:
     std::vector<uint8_t> brackets_;  // each token's bracket code; empty without spans
     int64_t layers_;
     float eps_, max_log_rate_ = 0;
-    int sample_rate_, hop_, min_frames_, max_frames_;
+    int sample_rate_, hop_, min_frames_, max_frames_, continued_max_frames_ = 0;
     LengthLimits limits_;
 };
 

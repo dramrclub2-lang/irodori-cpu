@@ -16,8 +16,9 @@ public:
     CodecEncoder(const Gguf & model, const Kernels & kernels);
 
     // The latent [frames, 32] of mono audio at sample_rate(): padded at the end by reflection to whole frames, as the
-    // runtime pads it, and encoded in windows with enough frames around each that the result is that of the whole.
-    std::vector<float> encode(const std::vector<float> & audio) const;
+    // runtime pads it, and encoded in windows with enough frames around each that the result is that of the whole. With
+    // `last`, only its last `last` frames, from the windows that hold them, the same values.
+    std::vector<float> encode(const std::vector<float> & audio, int64_t last = -1) const;
 
     // The output of the encoder for samples that are whole frames, [samples / hop, 32].
     std::vector<float> encode_frames(const std::vector<float> & samples) const;

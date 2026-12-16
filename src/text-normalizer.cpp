@@ -102,9 +102,8 @@ Text strip(const Text & text) {
     return Text(text.begin() + (std::ptrdiff_t) begin, text.begin() + (std::ptrdiff_t) end);
 }
 
-}  // namespace
-
-std::string normalize_text(const std::string & raw) {
+/** normalize_text() before the runtime's strip(). */
+Text normalized(const std::string & raw) {
     Text text = decode_utf8(raw);
     // Each tag is set aside behind a marker, the first private-use character from U+E000 that the text lacks, and put
     // back last, as the official code does, so that the rules act on the text around the tags alone.
@@ -145,8 +144,18 @@ std::string normalize_text(const std::string & raw) {
     replace_all(text, u32("..."), {0x2026});
     replace_all(text, u32(".."), {0x2026});
     for (size_t k = 0; k < tags.size(); k++) replace_all(text, tag_key(marker, k), tags[k]);
+    return text;
+}
 
-    return encode_utf8(strip(text));
+}  // namespace
+
+std::string normalize_text(const std::string & raw) { return encode_utf8(strip(normalized(raw))); }
+
+std::string join_texts(const std::string & original, const std::string & text) {
+    Text joined = normalized(original);
+    const Text rest = normalized(text);
+    joined.insert(joined.end(), rest.begin(), rest.end());
+    return encode_utf8(strip(joined));
 }
 
 std::optional<std::string> strip_tags(const std::string & raw) {

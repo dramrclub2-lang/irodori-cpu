@@ -1,5 +1,6 @@
 // Checks the codec decoder against the official implementation on dumps of speech.cpp's
-// reference/irodori-tts-v5/dump.py: the final latent (dit_x's last step) in, each stage whose dump is there and the
+// reference/irodori-tts-v5/dump.py: the final latent (dit_x's last step) in, or for a continuation what the official
+// decoded (decode_latent: the last second of its history, then the latent), each stage whose dump is there and the
 // samples out. Then it times a decode without the checks. IRODORI_KERNELS=plain runs the plain kernels, IRODORI_PRECISION=bf16 or int8 that precision.
 //
 // usage: codec-check <model.gguf> <dump dir>...
@@ -64,8 +65,11 @@ int main(int argc, char ** argv) {
             const Npy xs = read_npy(dir + "/dit_x.npy");
             if (xs.shape.size() != 3 || xs.shape[2] != codec.latent_dim()) throw std::runtime_error(dir + "/dit_x.npy is not [steps, S, latent]");
             const size_t n = (size_t) (xs.shape[1] * xs.shape[2]);
-            const std::vector<float> latent(xs.data.end() - (ptrdiff_t) n, xs.data.end());
-            std::printf("%s: %lld frames\n", dir.c_str(), (long long) xs.shape[1]);
+            const bool continuation = std::filesystem::exists(dir + "/continuation_latent.npy");
+            const std::vector<float> latent =
+                continuation ? read_npy(dir + "/decode_latent.npy").data : std::vector<float>(xs.data.end() - (ptrdiff_t) n, xs.data.end());
+            const int64_t frames_in = (int64_t) latent.size() / codec.latent_dim();
+            std::printf("%s: %lld frames\n", dir.c_str(), (long long) frames_in);
             const std::vector<float> samples = codec.decode(latent, [&](const std::string & name, const float * x, int64_t t, int64_t c) {
                 const std::string path = dir + "/" + name + ".npy";
                 if (!std::filesystem::exists(path)) return;
@@ -92,10 +96,10 @@ int main(int argc, char ** argv) {
                 ok = ok && dc.snr_db > bound;
             }
             const int threads_set = threads();
-            for (const int64_t frames : {(int64_t) 1, (int64_t) 2, (int64_t) 7, xs.shape[1]}) {
-                if (frames > xs.shape[1]) continue;
+            for (const int64_t frames : {(int64_t) 1, (int64_t) 2, (int64_t) 7, frames_in}) {
+                if (frames > frames_in) continue;
                 const std::vector<float> part(latent.begin(), latent.begin() + frames * codec.latent_dim());
-                const bool all = frames == xs.shape[1];
+                const bool all = frames == frames_in;
                 const std::vector<float> whole = all ? samples : codec.decode(part, [](const std::string &, const float *, int64_t, int64_t) {});
                 const std::vector<float> pieces = all ? chunked : codec.decode(part);
                 bool same = whole.size() == pieces.size();

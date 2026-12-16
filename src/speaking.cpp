@@ -80,10 +80,17 @@ public:
 private:
     enum class Outcome { Spoken, TooLong, Stopped };
 
-    /** One request of `text`; TooLong where it is refused as too long before any of its audio. */
+    /**
+     * One request of `text`; TooLong where it is refused as too long before any of its audio. Only the first request
+     * that speaks continues the base's preceding speech, as in speech.cpp's tools; the later ones are spoken on their own.
+     */
     Outcome request(const std::string & text) {
         Request r = base_;
         r.text = text;
+        if (spoken_.requests > 0) {
+            r.preceding.reset();
+            r.original_text.clear();
+        }
         uint64_t received = 0;
         Synthesizer::Result result;
         try {

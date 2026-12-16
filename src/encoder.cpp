@@ -115,7 +115,7 @@ std::vector<float> CodecEncoder::encode_frames(const std::vector<float> & sample
     return run("codec.bottleneck.mean", x, t);
 }
 
-std::vector<float> CodecEncoder::encode(const std::vector<float> & audio) const {
+std::vector<float> CodecEncoder::encode(const std::vector<float> & audio, int64_t last) const {
     const int64_t length = (int64_t) audio.size();
     const int64_t remainder = length % hop_;
     std::vector<float> padded = audio;
@@ -125,12 +125,14 @@ std::vector<float> CodecEncoder::encode(const std::vector<float> & audio) const 
         for (int64_t i = 0; i < hop_ - remainder; i++) padded.push_back(audio[(size_t) (length - 2 - i)]);
     }
     const int64_t frames = (int64_t) padded.size() / hop_;
-    std::vector<float> latent((size_t) (frames * latent_dim_));
-    for (int64_t a = 0; a < frames; a += kWindow) {
-        const int64_t b = std::min(frames, a + kWindow);
+    // The windows stand where they stand for the whole, so that the last frames come out as the whole's.
+    const int64_t start = last < 0 ? 0 : std::max<int64_t>(0, frames - last);
+    std::vector<float> latent((size_t) ((frames - start) * latent_dim_));
+    for (int64_t a = start / kWindow * kWindow; a < frames; a += kWindow) {
+        const int64_t b = std::min(frames, a + kWindow), kept = std::max(a, start);
         const int64_t from = std::max<int64_t>(0, a - kMargin), to = std::min(frames, b + kMargin);
         const std::vector<float> got = encode_frames(std::vector<float>(padded.begin() + from * hop_, padded.begin() + to * hop_));
-        std::copy(got.begin() + (a - from) * latent_dim_, got.begin() + (b - from) * latent_dim_, latent.begin() + a * latent_dim_);
+        std::copy(got.begin() + (kept - from) * latent_dim_, got.begin() + (b - from) * latent_dim_, latent.begin() + (kept - start) * latent_dim_);
     }
     return latent;
 }

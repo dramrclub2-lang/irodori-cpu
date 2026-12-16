@@ -15,6 +15,12 @@ namespace irodori {
 std::string normalize_text(const std::string & text);
 
 /**
+ * The text a continuation's model reads, as the runtime's conditioning_text() writes it: `original` and `text` each
+ * normalized, joined, and stripped once.
+ */
+std::string join_texts(const std::string & original, const std::string & text);
+
+/**
  * Normalized `text` without its annotation tags, as v5's tag_dropout_text() writes it for the guidance's branch without
  * them, or none where it has no tag or nothing but spaces remains.
  */
