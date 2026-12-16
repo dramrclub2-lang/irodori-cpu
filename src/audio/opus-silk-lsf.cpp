@@ -166,7 +166,7 @@ Lsf blended(const Lsf & before, const Lsf & now, int quarters) {
 }
 
 bool to_lsf(const double * filter, Lsf & lsf) {
-    constexpr int half = order / 2, grid = 512;
+    constexpr int half = order / 2, grid = 128;
     static const auto cosines = [] {
         std::array<double, grid + 1> x;
         for (int i = 0; i <= grid; ++i) x[i] = std::cos(3.141592653589793 * i / grid);
@@ -191,53 +191,30 @@ bool to_lsf(const double * filter, Lsf & lsf) {
             }
             return x * b1 - b2 + 0.5 * poly[s][half];
         };
-        // Bracket the roots in order, then bisect them together. When two share a cell, separate them first.
-        double high[order], low[order];
-        bool positive[order];
-        int cell[order];
+        // The roots of the two take turns from 0 to pi.
         int found = 0;
         double from = 1, last = value(0, 1);
-        for (int i = 1; i <= grid && found < order;) {
-            const int s = found & 1;
-            const double now = value(s, cosines[i]);
+        for (int i = 1; i <= grid;) {
+            const double now = value(found & 1, cosines[i]);
             if ((last > 0) == (now > 0)) {
                 from = cosines[i++];
                 last = now;
                 continue;
             }
-            high[found] = from;
-            low[found] = cosines[i];
-            positive[found] = last > 0;
-            cell[found++] = i;
-            last = value(1 - s, from);
-            if ((last > 0) != (value(1 - s, cosines[i]) > 0)) {
-                double h = from, l = cosines[i];
-                for (int j = 0; j < 16; ++j) {
-                    const double middle = 0.5 * (h + l);
-                    ((value(s, middle) > 0) == positive[found - 1] ? h : l) = middle;
-                }
-                from = l;
-                last = value(1 - s, from);
+            double high = from, low = cosines[i];
+            for (int j = 0; j < 10; ++j) {
+                const double middle = 0.5 * (high + low);
+                ((value(found & 1, middle) > 0) == (last > 0) ? high : low) = middle;
             }
-        }
-        if (found == order) {
-            for (int j = 0; j < 16; ++j) {
-                for (int k = 0; k < order; ++k) {
-                    const double middle = 0.5 * (high[k] + low[k]);
-                    const bool left = (value(k & 1, middle) > 0) == positive[k];
-                    high[k] = left ? middle : high[k];
-                    low[k] = left ? low[k] : middle;
-                }
-            }
-            for (int k = 0; k < order; ++k) {
-                // The decoder's cosine is linear between its table's entries.
-                const double x = 4096 * low[k];
-                int at = (cell[k] - 1) / (grid / 128);
-                while (at && cosine[at] < x) --at;
-                while (at < 127 && cosine[at + 1] > x) ++at;
-                lsf[k] = std::clamp(int(256 * (at + (cosine[at] - x) / (cosine[at] - cosine[at + 1])) + 0.5), 0, 32767);
-            }
-            return true;
+            // The decoder's cosine is linear between its table's entries.
+            const double x = 4096 * low;
+            int at = i - 1;
+            while (at && cosine[at] < x) --at;
+            while (at < 127 && cosine[at + 1] > x) ++at;
+            lsf[found] = std::clamp(int(256 * (at + (cosine[at] - x) / (cosine[at] - cosine[at + 1])) + 0.5), 0, 32767);
+            if (++found == order) return true;
+            from = low;
+            last = value(found & 1, from);
         }
         double chirp = 1 - 0.002 * (1 << std::min(round, 7)), power = chirp;
         for (double & v : a) {
@@ -259,7 +236,7 @@ int nearest(const Lsf & lsf, bool voiced, Envelope * out, int n) {
     struct Path {
         float score;
         int above;
-        std::array<int, order> residual;
+        std::array<int8_t, order> residual;
     };
     static const auto index_cost = [] {
         std::array<std::array<float, 21>, 8> c;
@@ -281,12 +258,12 @@ int nearest(const Lsf & lsf, bool voiced, Envelope * out, int n) {
         }
         first[c] = {error, c};
     }
-    std::sort(first.begin(), first.end());
-    std::array<std::pair<float, Envelope>, 8> results;
+    std::array<std::pair<float, Envelope>, 4> results;
     constexpr int tried = int(results.size());
+    std::partial_sort(first.begin(), first.begin() + tried, first.end());
     for (int t = 0; t < tried; ++t) {
         const int c = first[t].second;
-        constexpr int wide = 4;
+        constexpr int wide = 2;
         Path paths[2][3 * wide];
         paths[0][0] = {rate * cost(envelope_index[voiced], c), 0, {}};
         int count = 1, side = 0;
@@ -317,7 +294,7 @@ int nearest(const Lsf & lsf, bool voiced, Envelope * out, int n) {
         const Path & best = paths[side][0];
         Envelope e;
         e.index = c;
-        e.residual = best.residual;
+        std::copy(best.residual.begin(), best.residual.end(), e.residual.begin());
         e.bits = cost(envelope_index[voiced], c);
         for (int k = 0; k < order; ++k) e.bits += index_cost[residual_choice[c][k]][best.residual[k] + 10];
         results[t] = {best.score, e};

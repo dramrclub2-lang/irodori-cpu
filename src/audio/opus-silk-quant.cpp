@@ -29,7 +29,6 @@ struct Path {
     std::array<int, lead + frame> pulses;
 
     void follow(const Path & other, int at) {
-        score = other.score;
         seed = other.seed;
         first_seed = other.first_seed;
         constexpr int n = delay + 4;
@@ -43,7 +42,7 @@ static_assert(delay + 4 >= shape_order && lead >= delay + 4);
 
 struct Candidate {
     float score, output, noise, residual;
-    int path, pulse;
+    int pulse;
 };
 
 float before(const float * x, const float * filter, int n) {
@@ -67,15 +66,14 @@ void quantize(const float * x, Frame & f, const std::array<Filter, 2> & filters,
     };
     if (f.voiced) whiten(Memory::kept, filters[0], 15565 / 16384.0f);
 
-    std::array<Path, most_paths> storage[2];
-    auto * now = &storage[0], * next = &storage[1];
-    int alive = most_paths;
-    for (int p = 0; p < alive; ++p) {
-        Path & path = (*now)[p];
+    std::array<Path, most_paths> paths;
+    int winner = 0;
+    for (int p = 0; p < most_paths; ++p) {
+        Path & path = paths[p];
         path.score = 0;
         path.seed = path.first_seed = p;
-        path.pulses.fill(0);
-        path.residual.fill(0);
+        std::fill_n(path.pulses.begin(), lead, 0);
+        std::fill_n(path.residual.begin(), lead, 0);
         std::copy_n(memory.output.end() - lead, lead, path.output.begin());
         std::copy(memory.noise.begin(), memory.noise.end(), path.noise.begin() + lead - shape_order);
     }
@@ -86,38 +84,43 @@ void quantize(const float * x, Frame & f, const std::array<Filter, 2> & filters,
         f.pulses[i] = path.pulses[lead + i];
     };
     const float offset = offsets[f.voiced];
+    float steps[subframes], weights[subframes];
+    int lags[subframes];
+    for (int k = 0; k < subframes; ++k) {
+        steps[k] = gain(f.gain[k]);
+        weights[k] = steps[k] * steps[k] / (shapes[k].level * shapes[k].level);
+        lags[k] = f.lag_of(k);
+    }
     for (int i = 0; i < frame; ++i) {
         const int k = i / subframe, at = lead + i;
         const Filter & a = filters[k / 2];
         const Shape & shape = shapes[k];
-        const float step = gain(f.gain[k]), weight = step * step / (shape.level * shape.level);
+        const float step = steps[k], weight = weights[k];
         if (i == 2 * subframe && f.voiced && f.blend < 4) {
             // The decoder filters the past anew, so the paths must agree on it.
-            for (int j = i - delay; j < i; ++j) decide((*now)[0], j);
-            alive = 1;
+            for (int j = i - delay; j < i; ++j) decide(paths[winner], j);
+            for (int p = 0; p < most_paths; ++p) if (p != winner) paths[p].score = 1e30f;
             whiten(Memory::kept + i, filters[1], 1);
-            std::copy_n(&decided[Memory::kept + i - delay], delay, &(*now)[0].residual[at - delay]);
+            std::copy_n(&decided[Memory::kept + i - delay], delay, &paths[winner].residual[at - delay]);
         }
         float pitch = 0;
         if (f.voiced) {
             const int8_t * b = f.taps_of(k);
-            const float * r = &decided[Memory::kept + i - f.lag_of(k) + 2];
+            const float * r = &decided[Memory::kept + i - lags[k] + 2];
             for (int j = 0; j < 5; ++j) pitch += b[j] * r[-j];
             pitch /= 128;
         }
-        std::array<Candidate, 3 * most_paths> all;
-        int n = 0;
-        for (int p = 0; p < alive; ++p) {
-            const Path & path = (*now)[p];
+        Candidate primary[most_paths], alternate[most_paths];
+        for (int p = 0; p < most_paths; ++p) {
+            const Path & path = paths[p];
             const float predicted = before(&path.output[at], a.data(), order) + pitch;
             const float cut = pole * (path.output[at - 1] - x[i - 1]) - zero * path.noise[at - 1];
             const float shaped = before(&path.noise[at], shape.filter.data(), shape_order) + cut;
             const float sign = after(path.seed) >> 31 ? -1 : 1;
             const float ideal = sign * (x[i] + shaped - predicted) / step - offset;
             const int nearest = int(std::lround(ideal + (ideal > 0.5f ? shrink : ideal < -0.5f ? -shrink : 0)));
-            const int tried[3] = {nearest, nearest + (ideal > nearest ? 1 : -1), 0};
-            for (int t = 0; t < (tried[0] && tried[1] ? 3 : 2); ++t) {
-                const int q = std::clamp(tried[t], -120, 120);
+            const auto trial = [&](int pulse) {
+                const int q = std::clamp(pulse, -120, 120);
                 const float level = q - (q > 0 ? shrink : q < 0 ? -shrink : 0), error = level - ideal;
                 // Squared steps of noise, and a quarter for each bit: a sign, and 1.42 bits a unit, the cost where
                 // pulses average 0.6 a sample.
@@ -125,33 +128,41 @@ void quantize(const float * x, Frame & f, const std::array<Filter, 2> & filters,
                 const float residual = sign * (level + offset) * step + pitch, output = predicted - pitch + residual;
                 // An error past a step, where the pulses hit their limit, must not come back through the shaping.
                 const float noise = shaped - cut + sign * error * step;
-                all[n++] = {path.score + weight * error * error + 0.25f * bits, output, noise, residual, p, q};
-            }
+                return Candidate{path.score + weight * error * error + 0.25f * bits, output, noise, residual, q};
+            };
+            const int other = nearest + (ideal > nearest ? 1 : -1);
+            const Candidate one = trial(nearest), two = trial(other);
+            primary[p] = one.score <= two.score ? one : two;
+            alternate[p] = one.score <= two.score ? two : one;
         }
-        const int keep = std::min(n, most_paths);
-        std::partial_sort(all.begin(), all.begin() + keep, all.begin() + n,
-                          [](const Candidate & p, const Candidate & q) { return p.score < q.score; });
-        const Path & best = (*now)[all[0].path];
+        winner = 0;
+        for (int p = 1; p < most_paths; ++p) if (primary[p].score < primary[winner].score) winner = p;
+        const Path & best = paths[winner];
         decide(best, i - delay);
-        // Paths that disagree with the best one's decision end here.
-        int kept = 0;
-        for (int c = 0; c < keep; ++c) {
-            const Path & from = (*now)[all[c].path];
-            const bool same = from.output[at - delay] == best.output[at - delay] && from.first_seed == best.first_seed;
-            if (i >= delay && !same) continue;
-            Path & to = (*next)[kept++];
-            to.follow(from, at);
-            to.score = all[c].score;
-            to.output[at] = all[c].output;
-            to.noise[at] = all[c].noise;
-            to.residual[at] = all[c].residual;
-            to.pulses[at] = all[c].pulse;
-            to.seed = after(from.seed) + uint32_t(all[c].pulse);
+        int worst = winner, branch = winner;
+        for (int p = 0; p < most_paths; ++p) {
+            const bool same = paths[p].output[at - delay] == best.output[at - delay] &&
+                              paths[p].first_seed == best.first_seed;
+            if (i >= delay && !same) primary[p].score = alternate[p].score = 1e30f;
+            if (primary[p].score > primary[worst].score) worst = p;
+            if (alternate[p].score < alternate[branch].score) branch = p;
         }
-        alive = kept;
-        std::swap(now, next);
+        // Retain the strongest alternative at the expense of the weakest path.
+        if (alternate[branch].score < primary[worst].score) {
+            primary[worst] = alternate[branch];
+            paths[worst].follow(paths[branch], at);
+        }
+        for (int p = 0; p < most_paths; ++p) {
+            Path & to = paths[p];
+            to.score = primary[p].score;
+            to.output[at] = primary[p].output;
+            to.noise[at] = primary[p].noise;
+            to.residual[at] = primary[p].residual;
+            to.pulses[at] = primary[p].pulse;
+            to.seed = after(to.seed) + uint32_t(primary[p].pulse);
+        }
     }
-    const Path & best = (*now)[0];
+    const Path & best = paths[winner];
     for (int i = frame - delay; i < frame; ++i) decide(best, i);
     f.seed = best.first_seed;
     std::copy(outputs.end() - Memory::kept, outputs.end(), memory.output.begin());

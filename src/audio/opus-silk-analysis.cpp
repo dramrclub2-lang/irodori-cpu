@@ -344,7 +344,7 @@ void find_envelope(const float * x, const std::array<Shape, subframes> & shapes,
             Lsf wanted;
             if (!solve(*m, noise, a) || !to_lsf(a, wanted)) continue;
             bool found = false;
-            std::array<Envelope, 6> choices;
+            std::array<Envelope, 3> choices;
             const int n = nearest(wanted, f.voiced, choices.data(), int(choices.size()));
             for (int i = 0; i < n; ++i) {
                 const Filter second = to_filter(choices[i].lsf);
