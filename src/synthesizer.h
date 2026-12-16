@@ -56,14 +56,14 @@ struct Request {
     std::string original_text;
     /** The speech the request continues, or none; it and original_text go together. */
     std::shared_ptr<const Preceding> preceding;
-    /** The voice caption, which describes the voice of a request without a reference (v5-Small alone). */
+    /** The voice caption, which describes the voice of a request without a reference. */
     std::string caption;
     /** The style caption, the request's instructions: the way of speaking. */
     std::string style;
     uint64_t seed = 0;
     int steps = 0;  // 0 for the model's default
     LengthOptions length;
-    std::optional<Guidance> guidance;  // none for the model's own; a MeanFlow model takes none
+    std::optional<Guidance> guidance;  // none for the model's own; only RF takes guidance
     std::optional<TailCut> tail;       // none for the model's own
     /** The sampler's noise [frames, 32] and, in noise mode, the speaker's draw, instead of the seed's (for checks). */
     std::vector<float> noise, speaker_draw;
@@ -75,7 +75,7 @@ struct Request {
 void configure_low_memory_allocator();
 
 /**
- * Irodori-TTS v5-Small or v5-Small-MF from a text to its 48 kHz samples, in one pass: the text, caption and style
+ * Irodori-TTS v5-Small and its distillations from a text to its 48 kHz samples, in one pass: the text, caption and style
  * conditions, the predicted or fixed length, a continuation's preceding speech, the sampler, the tail cut and the codec,
  * which decodes only up to its reach past the cut.
  */
@@ -126,7 +126,8 @@ public:
 
     bool low_memory() const { return low_memory_; }
     int sample_rate() const { return sample_rate_; }
-    bool meanflow() const { return sampler_config_.meanflow; }
+    bool guided() const { return sampler_config_.flow == Flow::Rf; }
+    bool fixed_steps() const { return sampler_config_.flow == Flow::Pdd; }
     bool has_caption() const { return text_.has(Condition::Caption); }
     bool has_style() const { return text_.has(Condition::Style); }
     bool has_tags() const { return tags_; }

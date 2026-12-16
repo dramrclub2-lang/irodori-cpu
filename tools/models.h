@@ -20,6 +20,14 @@ struct CatalogModel {
 
 const std::vector<CatalogModel> & catalog();
 
+class Synthesizer;
+class Gguf;
+
+std::string catalog_name(const Synthesizer & synth);
+
+// The worker and options have always given the GGUF name of v5-Small and v5-Small-MF.
+std::string info_name(const Gguf & model, const Synthesizer & synth);
+
 // A model file's path: `argument` itself when it names a .gguf file, or the file of a catalog name NAME[:TYPE],
 // fetched first unless it is in the model folder.
 std::string model_file(const std::string & argument);

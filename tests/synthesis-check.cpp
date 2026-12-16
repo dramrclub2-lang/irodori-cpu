@@ -38,7 +38,13 @@ int main(int argc, char ** argv) {
             const Meta meta(dir);
             Values values = meta.options();
             for (const auto & [name, value] : meta.length()) values[name] = value;
-            values["steps"] = meta.number("steps");
+            if (meta.has("pdd") && std::get<bool>(meta.scalar("pdd"))) {
+                if (!synth.fixed_steps() || synth.default_steps() != meta.number("steps")) {
+                    throw std::runtime_error("the dump and the model have different PDD steps");
+                }
+            } else {
+                values["steps"] = meta.number("steps");
+            }
             const Npy noise = read_npy(dir + "/noise.npy");
             if (!values.count("seconds")) {
                 // The official length: the speaker condition's rounding may move the predicted one by a frame

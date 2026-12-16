@@ -14,8 +14,8 @@ namespace irodori {
 enum class GuidanceMode { Independent, Alternating };
 
 /**
- * What a request asks of an RF model's sampler, as the official sample_euler_rf_cfg() takes it. A MeanFlow model folded
- * the guidance into its training and takes none of it.
+ * What a request asks of an RF model's sampler, as the official sample_euler_rf_cfg() takes it. MeanFlow and PDD
+ * folded the guidance into their training.
  */
 struct Guidance {
     /**
@@ -41,18 +41,19 @@ struct Guidance {
 
 /** Sampler defaults read from GGUF metadata alone, without loading DiT weights. */
 struct SamplerConfig {
-    bool meanflow = false;
+    Flow flow = Flow::Rf;
     int default_steps = 0;
+    int pdd_intervals = 0;
     Guidance guidance;
 };
 
 SamplerConfig read_sampler_config(const Gguf & model);
-std::vector<float> sampler_schedule(bool meanflow, int steps, float sway = 0);
 
 /**
  * The official samplers. A MeanFlow model takes `steps` equal steps from time 1 to 0, each told its interval. An RF
  * model takes Euler steps from 0.999 to 0 on a schedule that Sway Sampling may bend and, while t is in the request's
- * guidance range, adds the guidance against branches of the batch without a condition.
+ * guidance range, adds the guidance against branches of the batch without a condition. PDD takes one Euler step per
+ * output head on its cosine grid, from 1 to 0.
  */
 class Sampler {
 public:
@@ -73,7 +74,7 @@ public:
     Guidance check(const Guidance & g, int steps, Present present) const;
     static Guidance check(const SamplerConfig & cfg, const Guidance & g, int steps, Present present);
 
-    /** The times the sampler visits, steps + 1 of them, computed in float32 as torch computes them. */
+    /** The times the sampler visits, steps + 1 of them, rounded to float32. */
     std::vector<float> schedule(int steps, float sway = 0) const;
 
     /**

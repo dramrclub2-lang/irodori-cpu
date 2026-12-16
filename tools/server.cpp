@@ -76,7 +76,7 @@ struct Model {
 
     Model(const std::string & argument, const CommandLine & o, const Kernels & kernels)
         : file(model_file(argument)), synth(file, kernels, o.precision, o.low_memory), options(file, synth),
-          defaults(flag_values(o, options, true)), id(synth.meanflow() ? "irodori-tts-v5-mf" : "irodori-tts-v5") {
+          defaults(flag_values(o, options, true)), id(catalog_name(synth)) {
         if (synth.sample_rate() != 48000) throw std::runtime_error("serve takes a 48 kHz model");
         voices.emplace("none", Voice{});
         for (const auto & [name, path] : o.voices) voices.emplace(name, synth.load_voice(path));

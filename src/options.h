@@ -15,9 +15,7 @@ namespace irodori {
 using Values = std::map<std::string, JsonScalar>;
 
 /**
- * The options of speech.cpp's vocabulary that Irodori-TTS v5 takes, as `speech worker irodori-tts-v5` and
- * `irodori-tts-v5-mf` take them: the model's own (every model takes the length, the voice and the tail; v5-Small alone
- * the voice caption and the guidance), with their types and ranges.
+ * The options of speech.cpp's vocabulary that an Irodori-TTS v5 model takes, with their types and ranges.
  */
 class Options {
 public:

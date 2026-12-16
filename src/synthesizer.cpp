@@ -181,7 +181,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     if (r.cancelled && r.cancelled()) return {};
     // The request's settings, checked as speech.cpp's Synthesizer::check() checks them, before any work.
     const bool reference = voice.tokens > 0;
-    if (r.guidance && meanflow()) throw std::logic_error("a MeanFlow model takes no guidance");
+    if (r.guidance && !guided()) throw std::logic_error("a MeanFlow or PDD model takes no guidance");
     const std::string caption = has_caption() ? caption_text(r.caption, caption_prefix_) : "";
     if (caption.empty() && !caption_text(r.caption, "").empty()) {
         throw RequestError("unsupported", "this model was not trained with voice captions; choose the voice with a reference, or leave out voice_caption",
@@ -228,9 +228,10 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     if (normalized.empty()) throw RequestError("invalid_argument", "the text is empty after normalization; give a text to speak", "text");
     // A continuation's model reads the original text and the text joined, and the tags' branch that text without its tags.
     const std::string conditioned = continuation ? join_texts(r.original_text, r.text) : normalized;
-    const std::optional<std::string> untagged = !meanflow() && tags_ ? strip_tags(conditioned) : std::nullopt;
-    const Guidance guidance = meanflow() ? Guidance{} : Sampler::check(sampler_config_, r.guidance ? *r.guidance : sampler_config_.guidance, steps,
-                                                                       {reference, !caption.empty(), !style.empty(), untagged.has_value()});
+    const std::optional<std::string> untagged = guided() && tags_ ? strip_tags(conditioned) : std::nullopt;
+    const Guidance guidance = guided() ? Sampler::check(sampler_config_, r.guidance ? *r.guidance : sampler_config_.guidance, steps,
+                                                       {reference, !caption.empty(), !style.empty(), untagged.has_value()})
+                                       : Guidance{};
 
     Result out;
     auto t0 = std::chrono::steady_clock::now();

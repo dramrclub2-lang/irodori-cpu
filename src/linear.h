@@ -21,6 +21,7 @@ public:
 
     /** The layer whose weight, ne = [in, out], is the tensor `weight`, with the tensor `bias` or none. */
     void add(const std::string & weight, const std::string & bias = "");
+    void add(const Tensor & weight, const Tensor * bias);
 
     /** Copies an F32 norm vector out of the file while packing adjacent layers so later requests never re-fault it. */
     void add_norm(const std::string & name);

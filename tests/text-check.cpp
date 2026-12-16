@@ -147,6 +147,11 @@ int main(int argc, char ** argv) {
             const std::pair<const char *, std::function<std::string(const std::string &)>> files[] = {
                 {"text-cases.tsv", [](const std::string & t) { return normalize_text(t); }},
                 {"untagged-cases.tsv", [](const std::string & t) { return strip_tags(t).value_or(""); }},
+                {"join-cases.tsv", [](const std::string & t) {
+                    const size_t split = t.find('\x1f');
+                    if (split == t.npos) throw std::runtime_error("a continuation case needs two texts separated by 1f");
+                    return join_texts(t.substr(0, split), t.substr(split + 1));
+                }},
                 {"caption-cases.tsv", [&](const std::string & c) { return caption_text(c, voice); }},
                 {"style-cases.tsv", [&](const std::string & c) { return caption_text(c, style); }},
             };

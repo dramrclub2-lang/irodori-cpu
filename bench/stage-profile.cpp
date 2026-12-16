@@ -188,7 +188,7 @@ int main(int argc, char ** argv) {
             c.speaker.resize(c.speaker_tokens * 768, 0.08f);
             const auto prepared = dit.prepare(c);
             const std::vector<Branch> branches(1);
-            measure(repeats, [&] { dit.velocity(x, frames, 1.0f, 0.25f, prepared, branches); });
+            measure(repeats, [&] { dit.velocity(x, frames, {1.0f, 0.25f}, prepared, branches); });
         }
     } catch (const std::exception & e) {
         std::fprintf(stderr, "error: %s\n", e.what());

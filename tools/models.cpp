@@ -17,12 +17,13 @@
 
 #include "process.h"
 #include "sha256.h"
+#include "synthesizer.h"
 
 namespace fs = std::filesystem;
 
 namespace irodori {
 
-// speech.cpp 3df264c's tools/catalog/catalog.json for the two models this runtime runs; a file is fetched from the
+// speech.cpp's tools/catalog/catalog.json at 3df264c for v5 and v5-mf and 039751a for PDD. Each file comes from the
 // repository at the pinned revision and must have the SHA-256 given. Its default type is speech.cpp's too.
 const std::vector<CatalogModel> & catalog() {
     static const std::vector<CatalogModel> models = {
@@ -32,8 +33,23 @@ const std::vector<CatalogModel> & catalog() {
         {"irodori-tts-v5", "sakasegawa/Irodori-TTS-v5-Small-GGUF", "2ee8d8a2446038ea34ef09d55f5c0ad51251af33", "q8_0",
          {{"q8_0", "Irodori-TTS-1.3B-v5-Q8_0.gguf", 1658369632, "b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7"},
           {"f16", "Irodori-TTS-1.3B-v5-F16.gguf", 2747820800, "b24bd6f61a26f4e85e75b03581974c50c7fb933fd5397a311ffc23f3c4eada75"}}},
+        {"irodori-tts-v5-pdd4", "sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF", "555e378bc9b97d75ea17888bfc2c03dcd256d479", "q8_0",
+         {{"q8_0", "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf", 1759757216, "33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d"},
+          {"f16", "Irodori-TTS-1.3B-PDD-4step-v5-F16.gguf", 2849323584, "bc472289b8f8222ed54980c2b4852696bf4addb71b70df8f77adfabf707f0b8a"}}},
+        {"irodori-tts-v5-pdd2", "sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF", "e74afc94f947742e59ffbbcd85f5ce6c851b72a5", "q8_0",
+         {{"q8_0", "Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf", 1759669920, "de80a83609274d9808ea59ddcafdf5ec6208b5e7c73aa273493a7b4250f59976"},
+          {"f16", "Irodori-TTS-1.3B-PDD-2step-v5-F16.gguf", 2849159488, "56568efbfcd651d05cb5449ecc1e63df684b8d9e1b86f37ed097d4f1ae0f9475"}}},
     };
     return models;
+}
+
+std::string catalog_name(const Synthesizer & synth) {
+    if (synth.fixed_steps()) return "irodori-tts-v5-pdd" + std::to_string(synth.default_steps());
+    return synth.guided() ? "irodori-tts-v5" : "irodori-tts-v5-mf";
+}
+
+std::string info_name(const Gguf & model, const Synthesizer & synth) {
+    return synth.fixed_steps() ? catalog_name(synth) : model.str("general.name");
 }
 
 namespace {

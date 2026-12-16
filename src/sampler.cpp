@@ -1,6 +1,7 @@
 #include "sampler.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -13,11 +14,19 @@ namespace irodori {
 
 namespace {
 
-/**
- * torch.linspace() on the CPU in float32: the first half from the start, the second from the end. (Its vectorized path
- * can round the last bit of a few points differently; dit_t in the dumps shows the times the official run used.)
- */
-float sampler_time(bool meanflow, int steps, float sway, int i) {
+float sampler_time(const SamplerConfig & cfg, int steps, float sway, int i) {
+    if (cfg.flow == Flow::Pdd) {
+        if (steps != cfg.default_steps) throw std::logic_error("PDD takes one step per output head");
+        if (i == 0) return 1.0f;
+        if (i == steps) return 0.0f;
+        // sample_pdd() rounds the grid to float32 after the cosine in double precision.
+        constexpr double kPi = 3.141592653589793;
+        const int k = i * (cfg.pdd_intervals / steps);
+        return (float) std::cos(k * kPi / (2.0 * cfg.pdd_intervals));
+    }
+    // torch.linspace() on the CPU in float32: the first half from the start, the second from the end. Its vectorized
+    // path can round the last bit of a few points differently; dit_t in the dumps shows the times the official run used.
+    const bool meanflow = cfg.flow == Flow::MeanFlow;
     const float start = meanflow ? 1.0f : 0.0f, end = 1.0f - start;
     const float step = (end - start) / (float) steps;
     float u = i < ((int64_t) steps + 1) / 2 ? start + step * (float) i : end - step * (float) (steps - i);
@@ -48,13 +57,18 @@ double shortest_decimal(float v) {
 
 SamplerConfig read_sampler_config(const Gguf & m) {
     SamplerConfig cfg;
-    const std::string flow = m.str("irodori-tts.flow");
-    if (flow != "meanflow" && flow != "rf_velocity") {
-        throw std::runtime_error("irodori-tts.flow is " + flow + "; only meanflow and rf_velocity are supported");
+    cfg.flow = flow_of(m);
+    const uint64_t steps = m.u64("irodori-tts.sampler.default_steps");
+    if (!steps || steps > INT_MAX) throw std::runtime_error("irodori-tts.sampler.default_steps is out of range");
+    cfg.default_steps = (int) steps;
+    if (cfg.flow == Flow::Pdd) {
+        const uint64_t intervals = m.u64("irodori-tts.sampler.pdd_intervals");
+        if (!intervals || intervals > INT_MAX || intervals % steps != 0) {
+            throw std::runtime_error("irodori-tts.sampler.pdd_intervals must split evenly among the PDD steps");
+        }
+        cfg.pdd_intervals = (int) intervals;
     }
-    cfg.meanflow = flow == "meanflow";
-    cfg.default_steps = (int) m.u64("irodori-tts.sampler.default_steps");
-    if (cfg.meanflow) return cfg;
+    if (cfg.flow != Flow::Rf) return cfg;
     const std::string p = "irodori-tts.sampler.";
     auto f32 = [&](const std::string & key) { return (float) m.f64(key); };
     cfg.guidance.text = f32(p + "cfg_text");
@@ -78,9 +92,9 @@ SamplerConfig read_sampler_config(const Gguf & m) {
     return cfg;
 }
 
-std::vector<float> sampler_schedule(bool meanflow, int steps, float sway) {
+std::vector<float> Sampler::schedule(int steps, float sway) const {
     std::vector<float> t((size_t) steps + 1);
-    for (size_t i = 0; i < t.size(); i++) t[i] = sampler_time(meanflow, steps, sway, (int) i);
+    for (size_t i = 0; i < t.size(); i++) t[i] = sampler_time(config_, steps, sway, (int) i);
     return t;
 }
 
@@ -177,9 +191,9 @@ Guidance Sampler::check(const SamplerConfig & cfg, const Guidance & g, int steps
                            "speaker_uncond_mode");
     }
     // A client can ask for INT_MAX steps. Check and run them without allocating a schedule of that length.
-    float t = sampler_time(cfg.meanflow, steps, g.sway, 0);
+    float t = sampler_time(cfg, steps, g.sway, 0);
     for (int i = 0; i < steps; i++) {
-        const float next = sampler_time(cfg.meanflow, steps, g.sway, i + 1);
+        const float next = sampler_time(cfg, steps, g.sway, i + 1);
         if (!(t > next)) {
             throw RequestError("out_of_range",
                                "a sway_coeff of " + number(g.sway) + " leaves steps " + std::to_string(i) + " and " + std::to_string(i + 1) + " of " +
@@ -190,8 +204,6 @@ Guidance Sampler::check(const SamplerConfig & cfg, const Guidance & g, int steps
     }
     return run;
 }
-
-std::vector<float> Sampler::schedule(int steps, float sway) const { return sampler_schedule(dit_.meanflow(), steps, sway); }
 
 bool Sampler::tags_guided(const Guidance & g) {
     const float text = std::max(0.0f, g.text);
@@ -206,7 +218,7 @@ float Sampler::tag_coefficient(const Guidance & g, float t) {
 std::vector<Branch> Sampler::branches(int step, float t, const Guidance & g, bool tags, std::vector<float> * scales) const {
     std::vector<Branch> out(1);
     if (scales) scales->clear();
-    if (dit_.meanflow()) return out;
+    if (!dit_.guided()) return out;
     enum class Condition { Text, Speaker, Caption, Style, Tag };
     struct Guide {
         Condition condition;
@@ -276,7 +288,7 @@ std::vector<float> Sampler::velocity_at(const Dit::Prepared & p, const std::vect
                                         int step, const Guidance & g, bool tags, std::vector<float> * out) {
     std::vector<float> scales;
     const std::vector<Branch> b = branches(step, t, g, tags, &scales);
-    std::vector<float> v = dit_.velocity(x, frames, t, t - t_next, p, b, scale_at(g, first, t));
+    std::vector<float> v = dit_.velocity(x, frames, {t, t - t_next, step}, p, b, scale_at(g, first, t));
     if (out) *out = v;
     const size_t n = x.size();
     if (b.size() > 1) {
@@ -300,14 +312,14 @@ std::vector<float> Sampler::velocity_at(const Dit::Prepared & p, const std::vect
 
 std::vector<float> Sampler::sample(const Dit::Prepared & p, std::vector<float> x, int64_t frames, int steps, const Guidance & g, bool tags,
                                    const std::function<bool()> & cancelled) {
-    const float first = sampler_time(dit_.meanflow(), steps, g.sway, 0);
+    const float first = sampler_time(config_, steps, g.sway, 0);
     float t = first;
     if (g.truncation) {
         for (float & v : x) v = v * *g.truncation;
     }
     for (int i = 0; i < steps; i++) {
         if (cancelled && cancelled()) return {};
-        const float next = sampler_time(dit_.meanflow(), steps, g.sway, i + 1);
+        const float next = sampler_time(config_, steps, g.sway, i + 1);
         const std::vector<float> v = velocity_at(p, x, frames, first, t, next, i, g, tags, nullptr);
         const float dt = next - t;
         for (size_t j = 0; j < x.size(); j++) x[j] = x[j] + v[j] * dt;

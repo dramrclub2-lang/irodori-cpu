@@ -1,4 +1,4 @@
-// irodori-cpu: Irodori-TTS v5-Small and v5-Small-MF on the CPU.
+// irodori-cpu: Irodori-TTS v5-Small and its distillations on the CPU.
 
 #include <cstdio>
 #include <exception>
@@ -23,7 +23,8 @@ const char * kUsage =
     "                                   makes a voice file from recordings\n"
     "  update [--check]                 installs the latest release\n"
     "  --version\n"
-    "MODEL is a .gguf file or one of irodori-tts-v5-mf and irodori-tts-v5, with :q8_0 (the default) or :f16.\n";
+    "MODEL is a .gguf file or one of irodori-tts-v5-mf, irodori-tts-v5, irodori-tts-v5-pdd4 and irodori-tts-v5-pdd2,\n"
+    "with :q8_0 (the default) or :f16.\n";
 
 }  // namespace
 

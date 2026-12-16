@@ -26,6 +26,7 @@
 
 #include "error.h"
 #include "json.h"
+#include "models.h"
 #include "parallel.h"
 #include "speaking.h"
 #include "wav.h"
@@ -236,7 +237,7 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
     synth.release_speaker_encoder();
     std::string names;
     for (const auto & [name, voice] : voices) names += (names.empty() ? "" : ",") + json_string(name);
-    const std::string information = ",\"defaults\":" + values_json(defaults) + ",\"model\":{\"name\":" + json_string(model.str("general.name")) +
+    const std::string information = ",\"defaults\":" + values_json(defaults) + ",\"model\":{\"name\":" + json_string(info_name(model, synth)) +
                                     ",\"sample_rate\":" + std::to_string(synth.sample_rate()) + ",\"voices\":[" + names + "],\"low_memory\":" +
                                     (synth.low_memory() ? "true" : "false") + ",\"precision\":" + json_string(precisions_name(o.precision)) +
                                     ",\"parallel\":" + std::to_string(o.parallel) + ",\"options\":" + options.json() + "}";

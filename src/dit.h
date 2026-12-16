@@ -13,6 +13,9 @@
 
 namespace irodori {
 
+enum class Flow { Rf, MeanFlow, Pdd };
+Flow flow_of(const Gguf & model);
+
 /**
  * What a sentence's DiT attends to besides the latent, rows of states: the text [T, 512]; v5's text without its tags,
  * for the guidance's branch that leaves them out; the speaker [R, 768] and the noise that takes its place in a branch of
@@ -47,14 +50,19 @@ struct SpeakerScale {
 };
 
 /**
- * Irodori-TTS v5's DiT, of v5-Small (rectified flow) or v5-Small-MF (MeanFlow, which also takes the step's interval):
- * the velocity of the latent at time t for each branch of a step's batch, which share every matrix product.
+ * Irodori-TTS v5's DiT: the velocity of the latent at time t for each branch of a step's batch.
  */
 class Dit {
 public:
     Dit(const Gguf & model, const Kernels & kernels);
 
-    bool meanflow() const { return meanflow_; }
+    bool meanflow() const { return flow_ == Flow::MeanFlow; }
+    bool guided() const { return flow_ == Flow::Rf; }
+
+    struct Step {
+        float t, delta;  // Only MeanFlow conditions on the interval delta.
+        int index = 0;   // Only PDD has an output head per step.
+    };
 
     /**
      * A sentence's keys and values of each condition in every block, which no step changes, and the frame the latent
@@ -76,9 +84,9 @@ public:
 
     /**
      * The velocity [branches * S, 32] of x[S, 32] for each of `branches`, with the speaker's keys and values, or the
-     * noise's in their place, scaled by `scale`. `delta` is a MeanFlow step's interval.
+     * noise's in their place, scaled by `scale`.
      */
-    std::vector<float> velocity(const std::vector<float> & x, int64_t frames, float t, float delta, const Prepared & p,
+    std::vector<float> velocity(const std::vector<float> & x, int64_t frames, Step step, const Prepared & p,
                                 const std::vector<Branch> & branches, const SpeakerScale & scale = {}, const Block & block = nullptr);
 
     /** The time condition, [3 * dim], for checks. */
@@ -96,7 +104,7 @@ private:
 
     const Gguf & m_;
     const Kernels & k_;
-    bool meanflow_;
+    Flow flow_;
     int64_t dim_, heads_, layers_, timestep_dim_, latent_dim_;
     float eps_, theta_;
     Linears linears_;

@@ -49,7 +49,7 @@ double decimal(float v) {
 }  // namespace
 
 Options::Options(const Gguf & m, const Synthesizer & synth) : synth_(synth) {
-    const bool rf = !synth.meanflow(), caption = synth.has_caption(), style = synth.has_style(), tags = synth.has_tags();
+    const bool rf = synth.guided(), caption = synth.has_caption(), style = synth.has_style(), tags = synth.has_tags();
     const double inf = INFINITY;
     const int longest = (int) std::floor(m.f64("irodori-tts.length.max_seconds") * (double) m.u64("speech.sample_rate") /
                                          (double) m.u64("irodori-tts.codec.hop_length"));
@@ -64,7 +64,7 @@ Options::Options(const Gguf & m, const Synthesizer & synth) : synth_(synth) {
         {"voice", true, {Type::String, -inf, inf, false, {}}},
         {"language", true, {Type::String, -inf, inf, false, {"auto", "ja"}}},
         {"seed", true, {Type::Int, 0, kMaxSeed, false, {}}},
-        {"steps", true, {Type::Int, 1, (double) INT_MAX, false, {}}},
+        {"steps", !synth.fixed_steps(), {Type::Int, 1, (double) INT_MAX, false, {}}},
         {"speed", true, {Type::Float, -inf, inf, false, {}}},
         {"seconds", true, {Type::Float, -inf, inf, false, {}}},
         {"duration_scale", true, {Type::Float, 0, inf, true, {}}},
@@ -182,7 +182,9 @@ void Options::check(const std::string & name, const JsonScalar & value) const {
         const std::string why = name == "original_text"     ? "; it continues no speech"
                                 : name == "voice_caption"   ? "; this model was not trained with voice captions, so choose the voice with a reference"
                                 : it == specs_.end()        ? ""
-                                : !synth_.meanflow()        ? ""
+                                : synth_.guided()           ? ""
+                                : name == "steps"           ? "; a PDD model takes one step per output head"
+                                : synth_.fixed_steps()      ? "; a PDD model folded the guidance into its training"
                                                             : "; a MeanFlow model folded the guidance into its training";
         throw RequestError("unsupported", "this model does not take " + name + why, name);
     }
@@ -234,7 +236,7 @@ Request Options::request(const std::string & text, const Values & values, uint64
     if (has("tail_std_threshold")) tail.std_threshold = (float) num("tail_std_threshold");
     if (has("tail_mean_threshold")) tail.mean_threshold = (float) num("tail_mean_threshold");
     r.tail = tail;
-    if (!synth_.meanflow()) r.guidance = guidance_of(synth_.default_guidance(), values);
+    if (synth_.guided()) r.guidance = guidance_of(synth_.default_guidance(), values);
     return r;
 }
 

@@ -43,10 +43,16 @@ float rope_angle(float theta, int64_t j, int64_t head_dim, int64_t at) {
 
 }  // namespace
 
+Flow flow_of(const Gguf & m) {
+    const std::string & flow = m.str("irodori-tts.flow");
+    if (flow == "meanflow") return Flow::MeanFlow;
+    if (flow == "rf_velocity") return Flow::Rf;
+    if (flow == "pdd") return Flow::Pdd;
+    throw std::runtime_error("irodori-tts.flow is " + flow + "; only meanflow, rf_velocity and pdd are supported");
+}
+
 Dit::Dit(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels), linears_(model, kernels, Linears::Use::EachStep) {
-    const std::string flow = m_.str("irodori-tts.flow");
-    if (flow != "meanflow" && flow != "rf_velocity") throw std::runtime_error("irodori-tts.flow is " + flow + "; only meanflow and rf_velocity are supported");
-    meanflow_ = flow == "meanflow";
+    flow_ = flow_of(m_);
     dim_ = (int64_t) m_.u64("irodori-tts.dit.dim");
     heads_ = (int64_t) m_.u64("irodori-tts.dit.num_heads");
     layers_ = (int64_t) m_.u64("irodori-tts.dit.num_layers");
@@ -58,10 +64,32 @@ Dit::Dit(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels), 
 
     for (int i = 0; i < 3; i++) {
         linears_.add("dit.cond." + std::to_string(i));
-        if (meanflow_) linears_.add("dit.delta_cond." + std::to_string(i));
+        if (meanflow()) linears_.add("dit.delta_cond." + std::to_string(i));
     }
     linears_.add("dit.in_proj.weight", "dit.in_proj.bias");
-    linears_.add("dit.out_proj.weight", "dit.out_proj.bias");
+    if (flow_ == Flow::Pdd) {
+        // PDD's channel s * latent_dim + d is channel d of step s. Pack only that step's rows together, before
+        // the kernels pad the output channels to their tile width.
+        const int steps = (int) m_.u64("irodori-tts.sampler.default_steps");
+        const Tensor & w = m_.tensor("dit.out_proj.weight"), & b = m_.tensor("dit.out_proj.bias");
+        if (steps <= 0 || w.ne.size() != 2 || w.ne[0] != dim_ || w.ne[1] != steps * latent_dim_ ||
+            b.ne.size() != 1 || b.ne[0] != w.ne[1]) {
+            throw std::runtime_error("dit.out_proj must have one PDD head per step");
+        }
+        auto head = [steps](Tensor t, int i) {
+            t.name += "." + std::to_string(i);
+            t.ne.back() /= steps;
+            t.bytes /= steps;
+            t.data = static_cast<const uint8_t *>(t.data) + i * t.bytes;
+            return t;
+        };
+        for (int i = 0; i < steps; i++) {
+            const Tensor bias = head(b, i);
+            linears_.add(head(w, i), &bias);
+        }
+    } else {
+        linears_.add("dit.out_proj.weight", "dit.out_proj.bias");
+    }
     for (int64_t i = 0; i < layers_; i++) {
         const std::string b = "dit.blk." + std::to_string(i) + ".";
         for (const char * w : {"attn_q", "attn_k", "attn_v", "attn_o", "attn_gate", "attn_k_text", "attn_v_text", "attn_k_speaker",
@@ -95,7 +123,7 @@ std::vector<float> Dit::condition(float t, float delta) const {
         return x;
     };
     std::vector<float> c = mlp3("dit.cond", timestep_embedding(t, timestep_dim_));
-    if (meanflow_) {
+    if (meanflow()) {
         const std::vector<float> d = mlp3("dit.delta_cond", timestep_embedding(delta, timestep_dim_));
         for (size_t i = 0; i < c.size(); i++) c[i] += d[i];
     }
@@ -103,7 +131,7 @@ std::vector<float> Dit::condition(float t, float delta) const {
 }
 
 const std::vector<Dit::Modulation> & Dit::modulation(float t, float delta) {
-    if (!meanflow_) delta = 0;
+    if (!meanflow()) delta = 0;
     const auto key = std::make_pair(t, delta);
     const auto it = modulations_.find(key);
     if (it != modulations_.end()) return it->second;
@@ -188,10 +216,10 @@ Dit::Prepared Dit::prepare(const Conditions & c) {
     return p;
 }
 
-std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, float t, float delta, const Prepared & p,
+std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, Step step, const Prepared & p,
                                  const std::vector<Branch> & branches, const SpeakerScale & scale, const Block & block) {
     if ((int64_t) x_in.size() != s * latent_dim_) throw std::logic_error("the latent is not [frames, latent_dim]");
-    const std::vector<Modulation> & mods = modulation(t, delta);
+    const std::vector<Modulation> & mods = modulation(step.t, step.delta);
     const int64_t head_dim = dim_ / heads_, half = heads_ / 2, nb = (int64_t) branches.size(), rows_all = nb * s;
     const float attention_scale = 1.0f / std::sqrt((float) head_dim);
 
@@ -284,6 +312,7 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
         rms_norm(xr, 1, dim_, eps_);
         for (int64_t c = 0; c < dim_; c++) xr[c] *= out_norm[c];
     });
+    if (flow_ == Flow::Pdd) return linears_.apply("dit.out_proj.weight." + std::to_string(step.index), x, rows_all);
     return linears_.apply("dit.out_proj.weight", x, rows_all);
 }
 

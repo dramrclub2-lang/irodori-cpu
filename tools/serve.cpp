@@ -153,13 +153,12 @@ std::string command_line_json() {
            "{\"name\":\"low_memory\",\"type\":\"bool\",\"default\":false},{\"name\":\"add_voice\",\"type\":\"string\"}]";
 }
 
-int options_command(const CommandLine & o, const Options & options, const Gguf & model) {
+int options_command(const CommandLine & o, const Options & options, const std::string & name) {
     bool as_json = false;
     for (const auto & [name, value] : o.flags) {
         if (name != "json" || !value.empty()) throw std::runtime_error("options takes MODEL and --json alone, not --" + name);
         as_json = true;
     }
-    const std::string name = model.str("general.name");
     if (as_json) {
         std::printf("{\"model\":%s,\"options\":%s,\"command_line\":%s}\n", json_string(name).c_str(), options.json().c_str(),
                     command_line_json().c_str());
@@ -244,7 +243,7 @@ int serve(int argc, char ** argv) {
         if (command == "options") {
             // A low-memory synthesizer packs nothing; the options need only the file's keys.
             const Synthesizer synth(model, kernels, o.precision, true);
-            return options_command(o, Options(model, synth), model);
+            return options_command(o, Options(model, synth), info_name(model, synth));
         }
         Synthesizer synth(model, kernels, o.precision, o.low_memory);
         const Options options(model, synth);

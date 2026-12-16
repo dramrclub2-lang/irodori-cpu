@@ -43,9 +43,9 @@ bool check_branches(Dit & dit, const Dit::Prepared & p, const std::vector<float>
     const SpeakerScale scale{0.75f, 2};
     const int64_t n = std::min<int64_t>(frames, 5);
     const std::vector<float> input(x.begin(), x.begin() + n * (x.size() / frames));
-    const auto batch = dit.velocity(input, n, t, delta, p, branches, scale);
+    const auto batch = dit.velocity(input, n, {t, delta}, p, branches, scale);
     for (size_t i = 0; i < branches.size(); i++) {
-        const auto one = dit.velocity(input, n, t, delta, p, {branches[i]}, scale);
+        const auto one = dit.velocity(input, n, {t, delta}, p, {branches[i]}, scale);
         if (!std::equal(one.begin(), one.end(), batch.begin() + i * one.size())) {
             std::printf("  branch %zu differs from its separate pass\n", i);
             return false;
@@ -86,9 +86,9 @@ int main(int argc, char ** argv) {
                 c.target_start = read_npy(dir + "/prefix_latent.npy").shape[0];
             }
             // The guidance as the runtime runs it for the conditions the request has.
-            const Guidance g = dit.meanflow() ? Guidance{}
-                                              : sampler.check(guidance_of(sampler.guidance(), meta.options()), (int) meta.number("steps"),
-                                                              {c.speaker_tokens > 0, c.caption_tokens > 0, c.style_tokens > 0, c.untagged_tokens > 0});
+            const Guidance g = dit.guided() ? sampler.check(guidance_of(sampler.guidance(), meta.options()), (int) meta.number("steps"),
+                                                            {c.speaker_tokens > 0, c.caption_tokens > 0, c.style_tokens > 0, c.untagged_tokens > 0})
+                                            : Guidance{};
             if (g.speaker_noise) {
                 c.speaker_noise = speaker_noise(read_npy(dir + "/speaker_noise.npy").data, c.speaker);
                 const Npy official = read_npy(dir + "/speaker_uncond.npy");
@@ -110,7 +110,7 @@ int main(int argc, char ** argv) {
             times.push_back(0.0f);
             const std::vector<float> ours = sampler.schedule((int) steps, g.sway);
             double schedule_error = 0;
-            for (int64_t k = 0; k < steps; k++) schedule_error = std::max(schedule_error, (double) std::fabs(ours[(size_t) k] - times[(size_t) k]));
+            for (int64_t k = 0; k <= steps; k++) schedule_error = std::max(schedule_error, (double) std::fabs(ours[(size_t) k] - times[(size_t) k]));
             std::printf("  schedule: largest difference %.2e\n", schedule_error);
             ok = ok && schedule_error < 1e-6;
 
@@ -139,7 +139,7 @@ int main(int argc, char ** argv) {
                     // branch with every condition alone, which comes first in both.
                     const std::vector<Branch> b = sampler.branches(0, t, g, tags);
                     const size_t official = blocks.data.size() / (size_t) blocks.shape[0];
-                    dit.velocity(truncated, s, t, delta, p, b, sampler.speaker_scale(g, times, 0), [&](int i, const std::vector<float> & h) {
+                    dit.velocity(truncated, s, {t, delta}, p, b, sampler.speaker_scale(g, times, 0), [&](int i, const std::vector<float> & h) {
                         const size_t compared = std::min(h.size(), official);
                         if (i == 0 || i == 11) std::printf("  step 0, block %2d: SNR %6.1f dB\n", i, snr(h.data(), blocks.data.data() + i * official, compared));
                     });
