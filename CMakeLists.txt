@@ -61,6 +61,13 @@ add_library(irodori STATIC
     src/audio/mp3-psycho.cpp
     src/audio/mp3-quant.cpp
     src/audio/mp3.cpp
+    src/audio/aac-tables.cpp
+    src/audio/aac-huffman-tables.cpp
+    src/audio/aac-huffman.cpp
+    src/audio/aac-tns.cpp
+    src/audio/aac-psycho.cpp
+    src/audio/aac-quant.cpp
+    src/audio/aac.cpp
 )
 # Only the ISA's own files are built for it; the rest runs on any CPU of the architecture.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
