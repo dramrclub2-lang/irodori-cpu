@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 
 When a new release is out, `irodori-cpu update` installs it. Releases are signed, and `update` checks the signature before it replaces anything; when it does not hold, it stops and changes nothing. install.sh checks the same signature when the system has ssh-keygen. The keys' fingerprints are `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` and `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI`. From 0.1.3 or earlier, run `update` once; the updates after it check the signature.
 
-It runs on a CPU without AVX-512 too, several times slower. To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
+On ARM it runs on kernels written for each CPU's instructions, fastest on an Apple M4 or later, which has SME2. It runs on an x86 CPU without AVX-512 too, several times slower. To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
 
 ## Quick start
 
@@ -119,7 +119,7 @@ Both take a reference's voice, `--voice none` (the model chooses the voice), ins
 
 ## Accuracy and speed
 
-`--precision` chooses the precision of the DiT's and the codec's matrix products. `int8`, the default, is the fastest and takes the least memory. `f32` gives the speech closest to the official implementation. Against `f32`, `int8` and `bf16` sound like another take of the same sentence, as easy to make out. Every precision runs with AVX-512F/BW/VL. `int8` runs several times faster on a CPU with AVX512_VNNI, and on a Xeon with AMX under Linux, `int8` and `bf16` multiply on AMX.
+`--precision` chooses the precision of the DiT's and the codec's matrix products. `int8`, the default, is the fastest and takes the least memory. `f32` gives the speech closest to the official implementation. Against `f32`, `int8` and `bf16` sound like another take of the same sentence, as easy to make out. Every precision runs with AVX-512F/BW/VL. `int8` runs several times faster on a CPU with AVX512_VNNI, and on a Xeon with AMX under Linux, `int8` and `bf16` multiply on AMX. On ARM, `int8` runs faster with dotprod or i8mm.
 
 Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences, about 150 s of speech (2026-12-16). Speed is given as seconds of speech made a second (RTFx).
 

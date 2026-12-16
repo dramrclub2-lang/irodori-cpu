@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 
 新しい版が出たら `irodori-cpu update` で更新します。リリースには署名が付いていて、`update` は署名を確かめてから入れ替えます。署名が合わなければ、何も変えずに止まります。install.sh も、ssh-keygen があれば同じ署名を確かめます。鍵の指紋は `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` と `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI` です。0.1.3 以前を使っている場合は、一度 `update` すると、その次の更新から署名が確かめられるようになります。
 
-AVX-512 のない CPU でも動きますが、数倍遅くなります。ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
+ARM の CPU では、それぞれの CPU の命令に合わせたカーネルで動きます。いちばん速いのは SME2 のある Apple M4 以降です。x86 で AVX-512 のない CPU でも動きますが、数倍遅くなります。ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
 
 ## クイックスタート
 
@@ -119,7 +119,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 
 ## 精度と速度
 
-`--precision` で、DiT と codec の行列積の精度を選べます。既定の `int8` がいちばん速く、メモリーも少なく済みます。`f32` は、公式の実装にいちばん近い音声を出します。`int8` と `bf16` の音声は、`f32` と比べると同じ文を別のテイクで読んだように聞こえますが、聞き取りやすさは変わりません。どの精度も AVX-512F/BW/VL があれば動きます。AVX512_VNNI がある CPU では `int8` が数倍速くなり、AMX がある Linux の Xeon では `int8` と `bf16` の積を AMX で計算します。
+`--precision` で、DiT と codec の行列積の精度を選べます。既定の `int8` がいちばん速く、メモリーも少なく済みます。`f32` は、公式の実装にいちばん近い音声を出します。`int8` と `bf16` の音声は、`f32` と比べると同じ文を別のテイクで読んだように聞こえますが、聞き取りやすさは変わりません。どの精度も AVX-512F/BW/VL があれば動きます。AVX512_VNNI がある CPU では `int8` が数倍速くなり、AMX がある Linux の Xeon では `int8` と `bf16` の積を AMX で計算します。ARM の CPU では、dotprod か i8mm があると `int8` が速くなります。
 
 GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませた結果です(2026年12月16日)。速さは、1秒あたりに作れる音声の秒数(RTFx)で表しています。
 

@@ -62,8 +62,16 @@ Muse. Earlier versions of the model are not read.
   more than AVX-512F/BW/VL: `src/kernels/avx512-vnni.cpp` (vpdpbusd, `-mavx512vnni`) and `avx512-bf16.cpp`
   (vdpbf16ps, `-mavx512bf16`), with `avx512-skx.cpp` doing without them (int8 by vpmaddubsw and vpmaddwd, the
   input's sign moved onto the weight so that the 16-bit pairs never saturate; BF16 widened to float32 for FMA), and
-  `src/kernels/amx.cpp` the rounded products on AMX tiles, on Linux. `src/kernels/spectral.h` the DFTs and the bins'
-  weights, which the plain and AVX-512 sets share, so that they compute the same values; `src/kernels/dispatch.cpp`
+  `src/kernels/amx.cpp` the rounded products on AMX tiles, on Linux. The ARM sets share what is built for ARMv8.0:
+  `src/kernels/neon.h` and `neon.cpp` the element-wise work (the DiT's norms, gates and RoPE, the snake, tanh),
+  `neon-products.*` the products cut into blocks for a set's tiles, `neon-pack.cpp` their packing,
+  `neon-attention.cpp` the attention on a set's products, `neon-codec.cpp` and `neon-spectral.cpp` the residual units,
+  direct and through DFTs. A set's own instructions are in its tiles alone, which include nothing but `neon-block.h`:
+  `neon-tiles.cpp` (ARMv8.0, and the F32, F16 and Q8_0 tiles of every set), `dotprod-tiles.cpp` (sdot),
+  `i8mm-tiles.cpp` (smmla and bfmmla, or sdot, bfmlalb and bfmlalt on Apple's cores, where those ran faster) and
+  `sme-tiles.cpp` (outer products in streaming mode, built only where the compiler knows SME2); `dotprod.cpp`,
+  `i8mm.cpp` and `sme.cpp` put each set together. `src/kernels/spectral.h` the DFTs and the bins'
+  weights, which the plain and every other set share, so that they compute the same values; `src/kernels/dispatch.cpp`
   the sets, the first that runs the precision chosen for the CPU. `src/numeric.h`: the rounding to half precision and
   BF16 and the int8 quantization that every set shares, so that the plain kernels multiply the same values.
 - `src/stages.*`: each request stage's time and multiply-adds, which the worker's `end` line gives.
@@ -134,36 +142,42 @@ Muse. Earlier versions of the model are not read.
   `worker-check.py` the worker's `--parallel`, `parallel-check` the thread groups,
   `stream-check.py` (on `stream-encode`) checks FLAC lossless and the 24 kHz PCM, `opus-check` decodes Opus with ffmpeg
   and measures its SNR, `audio-check` does so for MP3 and AAC (with lame and Apple's decoder where present), and
-  `sentences-check` the sentence boundaries.
+  `sentences-check` the sentence boundaries. `say-snr.py` says one sentence with each kernel set and gives its SNR
+  against the plain kernels'.
 - `tools/gguf-dump`: a GGUF file's keys and tensors.
 - `skills/`: the agent skills; `.claude/skills` and `.agents/skills` link to it.
 - `bench/`: measurements: `speechcpp-baseline.sh` (speech.cpp's worker on v5-Small-MF), `small-runs.sh` (v5-Small
   against speech.cpp's worker, and v5-Small-MF again), `muse-worker.sh` (this worker on Muse's VM),
   `worker-bench.py` (a worker given one request after another, summing its stages, with each one's first audio and
   its samples' SHA-256), `timed.py` (wall time, peak memory and
-  steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks), `share.py` (each stage's share of them),
+  steal), `peak.cpp` (the host's FMA, vdpbf16ps, vpdpbusd and memory peaks; `peak-arm.cpp` an ARM host's fmla, sdot, smmla, bfdot, bfmmla, SME and memory peaks), `share.py` (each stage's share of them),
   `cer.py` (the CER of a worker's speech on speech-bench's sentences, heard by qwen3-asr-1.7b), `precision-runs.sh`
   (every precision's speed, memory and CER, at length), `readme-numbers.py` (the README's table in minutes: v5-Small's
   40 and 16 steps computed from a run of 8, the CER only when asked), `load-probe.py` (the disk's read speed and a worker's load and first
   requests from a dropped page cache, a prefetched one and a warm one), `release-runs.py` (releases'
-  workers on the same sentences, in turn, a published one or CI's archive of main, with flags of their own), `stage-profile.cpp` (each operation's and shape's time in a warm DiT step
+  workers on the same sentences, in turn, a published one or CI's archive of main, with flags of their own), `set-runs.py` (a build's kernel sets on the same sentences, in turn), `stage-profile.cpp` (each operation's and shape's time in a warm DiT step
   or decoder pass) and `attention.cpp` (the DiT's attention alone).
 
 Build with `cmake -B build && cmake --build build -j`.
 
 ## Machines
 
-- Every kernel is written here, twice: plain C++ that runs on any CPU and is the reference in tests, and an x86 version
-  with AVX-512F/BW/VL, which takes VNNI and BF16 where the CPU has them, as both of Muse's hosts do. VBMI and
-  VP2INTERSECT are not used.
+- Every kernel is written here: in plain C++ that runs on any CPU and is the reference in tests, in an x86 version
+  with AVX-512F/BW/VL, which takes VNNI and BF16 where the CPU has them, as both of Muse's hosts do (VBMI and
+  VP2INTERSECT are not used), and in an ARM version on Advanced SIMD.
 - The x86 version is four sets, tried in this order: `amx` (Linux, with AMX-TILE, INT8 and BF16 beside the full
   AVX-512 set, and every thread granted the tile data) runs the int8 and BF16 products on tiles and the rest as
   `avx512` does; `avx512` takes vpdpbusd and vdpbf16ps; `avx512-vnni` (Cascade Lake, Ice Lake) vpdpbusd, with BF16
   widened for FMA; `avx512-skx` (Skylake-SP) neither. The first that runs the precision asked for is chosen (at bf16
   on Ice Lake, `avx512-vnni`); `IRODORI_KERNELS=<name>` forces one and fails if it cannot run.
-- The kernels of each ISA live in a folder of their own behind one interface; another ISA is another folder.
-- At start the CPU is read with cpuid, the kernels are chosen, and the choice is logged. A CPU without the x86 set runs
-  the plain kernels, and says so. When a set gave way for a part it lacks (AVX512_BF16 at bf16, or AMX's tile data
+- The ARM version is four sets, tried in this order: `sme` (SME2 with vectors of 512 bits: Apple M4 and later; built
+  only where the compiler knows SME2, as Apple's clang does and GCC 11 does not, so the Linux arm64 archive lacks it)
+  runs every matrix product as outer products and the rest as `i8mm` does; `i8mm` (the int8 matrix product and BF16:
+  Neoverse V1, N2 and V2, Apple M2 and later); `dotprod` (sdot: Cortex-A76, Neoverse N1, Apple M1); `neon` (ARMv8.0:
+  Cortex-A53 and A72). macOS tells them by sysctlbyname, Linux by getauxval.
+- The kernels of each ISA live in files of their own (`src/kernels/<set>*`) behind one interface.
+- At start the CPU is read (cpuid on x86), the kernels are chosen, and the choice is logged. A CPU that runs none of
+  the sets runs the plain kernels, and says so. When a set gave way for a part it lacks (AVX512_BF16 at bf16, or AMX's tile data
   refused by Linux), the log names what it lacked beside the set that runs instead.
 
 ### Muse's VM (measured 2026-11-02 to 2026-12-16)
@@ -1000,9 +1014,65 @@ On the development machine (booted 2026-12-16 03:40 UTC, steal 0%), 1102203 agai
 lost 1.7% because the products' inputs are now rounded to BF16 by AVX-512F's integer instructions on every set, where
 vcvtneps2bf16 had rounded them, so that the code every set shares needs no AVX512_BF16.
 
+### The ARM sets (ROADMAP.md 1)
+
+The ARM version's four sets (Machines, above) were written on an Apple M5 (4 performance and 6 efficiency cores, SME2)
+and merged in 6afedca to 1af3f9c. `kernels-check` passes on every set against the plain kernels, int8 equal to the bit,
+f32 and bf16 above its 100 dB, and the BF16 attention equal to plain's but on `sme` (141.7 dB and up): on the M5 for all
+four, on GitHub's ubuntu-22.04-arm runner (GCC 11) for `neon`, `dotprod` and `i8mm` with smmla and bfmmla, and on its
+macos-15 runner, whose CPU lacks i8mm, for `neon` and `dotprod`. On the M5 (f94b932, 2026-12-16) every set passes the
+codec, DiT and synthesis checks at f32, bf16, int8 and `int8,attention=bf16` on mf-hai, mf-weather, mf-long,
+mf-noref-short, noise-kv and ref-tags (the Q8_0 files at int8, the F16 files otherwise), and text-check and voice-check;
+worker-check and serve-check pass on `sme`. The ranges over the sets, from the set's own runs on 162ba2e and a3ce0e1 (8
+dumps of v5-Small-MF and 7 of v5-Small), in dB:
+
+| Stage | f32 | bf16 | int8 |
+|---|---|---|---|
+| Codec, v5-Small-MF | 114.3 to 117.9 | 46.1 to 48.5 | 29.0 to 33.1 |
+| Codec, v5-Small | 107.7 to 117.7 | 39.5 to 48.4 | 22.8 to 32.8 |
+| Each guided branch, v5-Small | 57.2 to 74.8 | 29.6 to 47.4 | 19.1 to 30.9 |
+| Velocity, v5-Small-MF | 57.0 to 69.9 | 25.7 to 43.1 | 22.5 to 27.5 |
+| Velocity, v5-Small | 49.8 to 68.1 | 17.5 to 42.1 | 9.1 to 27.3 |
+| Whole synthesis, v5-Small-MF | 21.4 to 54.5 | 4.9 to 27.4 | 2.1 to 21.1 |
+| Whole synthesis, v5-Small | 12.0 to 50.0 | 0.4 to 29.6 | 0.7 to 16.8 |
+
+f32 comes within about 0.1 dB of the AVX-512 numbers (Correctness, above), and every set gives the same int8 ranges.
+int8 with `attention=bf16` from v5-Small's Q8_0 file took ref-tags' step-2 velocity to 7.9 dB on `neon` and `i8mm`,
+whose BF16 attention equals plain's to the bit, 9.2 on plain and 10.4 on `sme`, against a bound of 8; plain with the
+dump's latents moved by one float32 rounding gave 7.8 to 10.4 dB over 12 copies, so the bound there is 6 dB since
+004c782 (`tests/bounds.h`). A short `say` (`tests/say-snr.py`, seed 1) came 85.4 dB from the plain kernels at f32 from
+the F16 file on every set, 30.4 at bf16 (27.4 on `sme`) and 1.5 at int8; plain against itself, its starting noise moved
+by 1e-7 of its value, gave 7.1 dB at int8, so a whole sentence at int8 does not measure a set.
+
+The speed, on the M5 (2026-12-16, 162ba2e), v5-Small-MF at 4 steps, the 20 sentences (about 141 s of speech), 4 threads,
+the sets in turn, 3 rounds, RTFx's medians. Other agents' work kept the load average at 3.3 to 8, and macOS gave a
+worker 76 to 93% of its CPU time on the performance cores:
+
+| Precision | `sme` | `i8mm` | `dotprod` | `neon` | plain |
+|---|---|---|---|---|---|
+| int8, Q8_0 file | 15.13 | 8.62 | 8.67 | 3.25 | 1.12 |
+| bf16, F16 file | 10.79 | 2.86 | 2.79 | 2.47 | 0.238 |
+| f32, F16 file | 9.19 | 2.83 | 2.74 | 2.61 | 0.239 |
+
+`i8mm`, `dotprod` and `neon` run the same f32 code, so their f32 differences are the load's; plain's bf16 and f32 are
+one later round. On the M5 `i8mm` runs sdot and bfmlalb and bfmlalt: one core ran smmla's tile at 496 G operations a
+second where sdot's ran at 523, and bfmmla at about 70 GFLOPS where fmla and bfmlal ran at 120 to 129
+(`bench/peak-arm.cpp`); other cores take smmla and bfmmla, and `-DIRODORI_MMLA` builds them on Apple's to check them.
+One core's peaks there: fmla 128 GFLOPS, sdot 552 and smmla 549 G operations a second, SME's int8 outer products 4,334,
+which a cluster's cores share (4,274 on 4 threads); the int8 tile of `dotprod` runs at about 92% of sdot's peak and
+`sme`'s int8 products at 3.5 to 4.0 T operations a second on 4 threads. On 1, 2, 3, 4, 6 and 10 threads `sme` ran int8
+at RTFx 6.0, 11.3, 10.5, 12.0, 16.2 and 16.9 and `dotprod` at 2.7, 4.8, 6.2, 7.5, 9.4 and 11.3, the rounds up to 30%
+apart under the load; the default takes the 4 performance cores. A Q8_0 file's text layers as SME's outer products
+(a3ce0e1) then took the text stage from 0.85 to 0.64 s and `sme` at int8 from RTFx 16.29 to 16.71, alternately over 3
+rounds.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
+- On the M5 more threads than its 4 performance cores ran faster under other agents' load (The ARM sets, above), the
+  rounds 30% apart; whether the default should take the efficiency cores too waits for a quiet machine.
+- No ARM set has run on a core but the M5's and GitHub's runners': the Cortex-A53, A72 and A76, other Neoverse cores,
+  Apple's M1 to M4 and SME on Linux are not measured.
 - bf16's rounding of the products' inputs costs the codec 3% on Zen 5 since the sets share it (Every AVX-512 CPU,
   above); a build of the shared code for `avx512` and `amx` alone, with AVX512_BF16, would take it back.
 - On Sapphire Rapids vdpbf16ps ran bf16 slower than `avx512-skx`'s FMA (above). Muse's Intel host (Cooper Lake) has
