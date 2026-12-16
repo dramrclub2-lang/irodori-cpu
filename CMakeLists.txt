@@ -71,19 +71,42 @@ add_library(irodori STATIC
     src/audio/aac-quant.cpp
     src/audio/aac.cpp
 )
-# Only the ISA's own files are built for it; the rest runs on any CPU of the architecture.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    set(AVX512_FLAGS -mavx512f -mavx512bw -mavx512vl -mfma)
+# Only the ISA's own files are built for it; the rest runs on any CPU of the architecture. An inline function or a
+# template's instance that a file uses, such as std::vector<float>::assign, is built in every file that uses it and kept
+# once by the linker, from whichever file it meets first: kept from an ISA's file, it holds that ISA's instructions and
+# stands in for every other caller. main of 2026-12-16 so stopped with SIGILL on a Zen 3, with the plain kernels too, in
+# the duration predictor's assign, built with AVX-512. On Linux each ISA's files are therefore linked into one object
+# first, their section groups made ordinary sections and every symbol made local but those the other files call; GCC
+# makes a static of an inline function a unique global, which objcopy keeps global, unless told not to.
+function(add_isa NAME FLAGS)
+    add_library(${NAME} OBJECT ${ARGN})
+    target_include_directories(${NAME} PRIVATE src)
+    target_compile_options(${NAME} PRIVATE -Wall -Wextra ${FLAGS} $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        target_sources(irodori PRIVATE src/kernels/amx.cpp)
-        set_source_files_properties(src/kernels/amx.cpp PROPERTIES COMPILE_OPTIONS "${AVX512_FLAGS};-mamx-tile;-mamx-int8;-mamx-bf16")
+        set(linked ${CMAKE_BINARY_DIR}/${NAME}.o)
+        add_custom_command(OUTPUT ${linked}
+            COMMAND ${CMAKE_LINKER} -r --force-group-allocation -o ${linked}.all $<TARGET_OBJECTS:${NAME}>
+            COMMAND ${CMAKE_OBJCOPY} --wildcard --keep-global-symbol=_ZN7irodori*_kernelsEv ${linked}.all ${linked}
+            DEPENDS ${NAME} $<TARGET_OBJECTS:${NAME}>
+            COMMAND_EXPAND_LISTS VERBATIM)
+        target_sources(irodori PRIVATE ${linked})
+    else()
+        target_sources(irodori PRIVATE $<TARGET_OBJECTS:${NAME}>)
     endif()
+endfunction()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    # The sets of AVX-512 call into each other's files, so they are one object; a file's own instructions come from the
+    # flags it adds.
     set(AVX512_SOURCES src/kernels/avx512.cpp src/kernels/avx512-products.cpp src/kernels/avx512-codec.cpp
-        src/kernels/avx512-pack.cpp src/kernels/avx512-spectral.cpp src/kernels/avx512-skx.cpp)
-    target_sources(irodori PRIVATE ${AVX512_SOURCES} src/kernels/avx512-vnni.cpp src/kernels/avx512-bf16.cpp)
-    set_source_files_properties(${AVX512_SOURCES} PROPERTIES COMPILE_OPTIONS "${AVX512_FLAGS}")
-    set_source_files_properties(src/kernels/avx512-vnni.cpp PROPERTIES COMPILE_OPTIONS "${AVX512_FLAGS};-mavx512vnni")
-    set_source_files_properties(src/kernels/avx512-bf16.cpp PROPERTIES COMPILE_OPTIONS "${AVX512_FLAGS};-mavx512bf16")
+        src/kernels/avx512-pack.cpp src/kernels/avx512-spectral.cpp src/kernels/avx512-skx.cpp src/kernels/avx512-vnni.cpp
+        src/kernels/avx512-bf16.cpp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND AVX512_SOURCES src/kernels/amx.cpp)
+        set_source_files_properties(src/kernels/amx.cpp PROPERTIES COMPILE_OPTIONS "-mamx-tile;-mamx-int8;-mamx-bf16")
+    endif()
+    add_isa(kernels-avx512 "-mavx512f;-mavx512bw;-mavx512vl;-mfma" ${AVX512_SOURCES})
+    set_source_files_properties(src/kernels/avx512-vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx512vnni")
+    set_source_files_properties(src/kernels/avx512-bf16.cpp PROPERTIES COMPILE_OPTIONS "-mavx512bf16")
 endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     # The neon set runs on ARMv8.0, so that its files, which the sets above it share, reach any CPU of the architecture.
