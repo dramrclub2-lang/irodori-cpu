@@ -333,6 +333,16 @@ A GCP `c4d-highcpu-4` (AMD EPYC 9B45, Zen 5, 2 cores with SMT, 6.9 GB). Stop it 
 are the SMT threads of one core and 1 and 3 of the other (`lscpu -e`), so a run pinned to two cores uses `taskset -c
 0,1`; pinned to 0 and 2, two threads of the decoder ran its products at half the speed a thread gets alone.
 
+### Other machines
+
+- An Intel Ice Lake VM (GCP n2-highcpu-4, Xeon @ 2.60 GHz with AVX-512F, BW, VL, VNNI and VBMI but no AVX512_BF16),
+  a68aa0b (2026-12-16): kernels-check passed at f32 and int8 and skipped bf16 and the BF16 attention; the codec, DiT,
+  synthesis and text checks passed at f32 and int8 on mf-hai, mf-weather, noise-kv and ref-tags; `say` ran at the
+  default int8, f32 and `f32,codec=int8`, and `--precision bf16` and `int8,attention=bf16` were refused with
+  `bf16 runs on AVX512_BF16, which this CPU lacks`; serve-check passed. One of GitHub's x64 runners is such a CPU: it
+  found that kernels-check ran the BF16 attention whatever the CPU (fixed in 43a05d2); the runtime had chosen it by
+  the CPU already.
+
 ## Measuring
 
 The commits named below are of the history before the first public commit, which was not published.
