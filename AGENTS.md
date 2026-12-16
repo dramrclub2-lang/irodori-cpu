@@ -1345,6 +1345,20 @@ ViSQOL put it above lame on all 12 sentences, at 64 and 96 kbps on 8. One thread
 real time where it encoded 30 to 80 (`build/audio-check`, 27.9 s of speech). serve-check passed, and the encoder gave
 the same bytes for any size of the pieces it was given. The user listens before a release.
 
+The AAC encoder then followed (Astra's branch, 2d0eda1 to f00e409, after Gemini found the first defect and ran out of
+quota): the sections' Huffman costs had saturated once an early band went past a codebook's largest value, so every
+later band looked free and the upper spectrum fell into one oversized codebook (this fix alone took ViSQOL to 4.130,
+4.405 and 4.592); the quantization is shaped from each band's MDCT energy, the low harmonics favoured, instead of a
+psychoacoustic model's nine FFTs and up to 24 iterations; weak, noise-like high bands are sent by perceptual noise
+substitution (PNS, in the MPEG-4 ADTS header that ffmpeg and AudioToolbox decode); short windows follow the high
+band's energy, with up to 500 bits lent to an attack; and the seven pair books are counted together. Its means became
+4.618 / 4.467 at 64 kbps (AudioToolbox 4.401 / 4.363), 4.681 / 4.571 at 96 (4.647 / 4.526) and 4.711 / 4.599 at 128
+(4.702 / 4.576), the same in Astra's run and in mine, at 64.2, 96.3 and 128.4 kbps where AudioToolbox spent 66.9, 99.1
+and 131.4. Without PNS ViSQOL fell from 4.618 to 4.392 at 64 kbps; PNS above 8 kHz throughout raised PESQ to 4.492 but
+took one sentence's SNR to 18.1 dB, and was not kept. One thread of the M5 encoded 660 to 760 times real time where it
+encoded 20 to 60; serve-check passed, the output was the same for any size of the pieces, and ffmpeg and AudioToolbox
+decoded 120 cases (silence, one sample, an impulse at the end) without a warning. The user listens before a release.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
