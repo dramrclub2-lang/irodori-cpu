@@ -95,9 +95,10 @@ Muse. Earlier versions of the model are not read.
   the decoder or the encoder, packed, a residual unit's conv1 as its DFT's bins, an upsampling as its F(3, 2) products.
 - `src/dit.*`: the DiT: a sentence's condition keys and values once (`prepare`), a continuation's history among them
   with its keys turned to its patches' positions, the time condition and its AdaLN modulation once per time, and the
-  velocity of a step for each guided branch, the branches as rows of one pass.
-- `src/sampler.*`: the steps: MeanFlow, or the rectified flow with speech.cpp's guidance (its branches, scales, time
-  ranges, schedule, rescale, truncation and speaker noise), and the noise of a seed.
+  velocity of a step for each guided branch, the branches as rows of one pass. PDD's output projection is packed
+  one head per step so that a step multiplies only its own 32 rows.
+- `src/sampler.*`: the steps of MeanFlow, PDD on its cosine grid or rectified flow with speech.cpp's guidance
+  (its branches, scales, time ranges, schedule, rescale, truncation and speaker noise), and the noise of a seed.
 - `src/linear.*`: linear layers packed once for the kernels at a precision, and the small shared operations.
 - `src/parallel.*`: `parallel_for`, on threads kept for the run, which sleep between calls, and the thread groups of
   `--parallel`, a pool of their own for each synthesis at once. `src/cores.*`: how many
@@ -125,7 +126,7 @@ Muse. Earlier versions of the model are not read.
 - `tools/`: the command `irodori-cpu`. `main.cpp` dispatches; `serve.cpp` reads the command line of `worker`, `say`,
   which writes a WAV file, and `options`, which lists what a model takes from src/options.cpp's table as `info` and
   serve's `/v1/models` do; `worker.cpp` is `worker`, which answers JSON Lines as speech.cpp's `speech worker` does for
-  synthesis, a continuation's chunks and `info`; `models.cpp` the two models' files, the model folder and `pull`, which
+  synthesis, a continuation's chunks and `info`; `models.cpp` the catalog, the model folder and `pull`, which
   runs the system's curl (`process.cpp`) and checks SHA-256 (`sha256.cpp`, speech.cpp's); `voice.cpp` the voice command;
   `update.cpp` `update`, which finds the latest release and installs it with `release.cpp`: SHA256SUMS's SSH signature
   (`signature.cpp`, P-256 in `p256.cpp`, `sha512.cpp`) checked against the keys of `release-keys.pub`, compiled in
@@ -1444,6 +1445,58 @@ development machine (the codec, DiT and synthesis of both models, a continuation
 text), `kernels-check` on every x86 set built with GCC 13 and GCC 11 on Ubuntu 24.04, `tests/isa-audit.py` (no shared
 function uses a set's instructions), worker-check and serve-check; and on the M5 `kernels-check` on the four ARM sets,
 the codec, synthesis, DiT, continuation and encoder checks on `sme` and `dotprod` at f32 and int8, and worker-check.
+
+### PDD
+
+We checked DeNA's 4- and 2-step distillations (641cb97 on an Apple M5, 2026-12-17) against the model card's
+`sample_pdd()` as run by speech.cpp 0.19.0's `dump.py`. Both ran noref-short, ref-tags, voice-caption,
+fixed-seconds, continuation-wav and continuation-latent. PDD2 also ran long-continuation. On `plain`, `sme`,
+`i8mm`, `dotprod` and `neon`, the times of every step matched exactly. The normalized text and token ids
+matched on every synthesis dump. Each model passed the 183 cases of `text_cases.py` and the four long inputs.
+
+| SNR against the official implementation in dB | F16 at f32 | Q8_0 at int8 |
+|---|---|---|
+| Text state | 70.7 to 73.8 | 41.2 to 44.6 |
+| Speaker condition | 37.1 | 27.7 |
+| Encoder, the continuation's WAV to its latent | 99.5 to 102.2 | 99.5 to 102.2 |
+| Prefix states | 72.4 to 75.1 | 45.1 to 47.2 |
+| PDD4 velocity at each step from the official latent | 46.6 to 68.4 | 9.3 to 30.6 |
+| PDD2 velocity | 47.6 to 71.1 | 12.6 to 29.3 |
+| Codec from the official latent, whole and in chunks | 112.1 to 118.5 | 27.7 to 31.8 |
+| PDD4 synthesis from the official noise, length, speaker condition and history | 14.0 to 57.4 | 3.2 to 21.4 |
+| PDD2 synthesis | 28.4 to 51.2 | 2.0 to 16.0 |
+
+All 130 syntheses gave the official sample count. Predicted separately, the new text's own length differed by
+one frame on PDD2's long-continuation alone. The official 615.4952 rounded to 615, F16's 615.5106 and Q8_0's
+615.9707 to 616. The two shorter continuations took 69 and 63 frames by the joined texts as before, against
+the new texts' own 60 and 56.
+
+On `sme` with 4 threads, v5-Small and v5-Small-MF gave the same audio byte for byte and the same counts of
+multiply-adds as fe163a0 on 96 requests. Each file (F16 and Q8_0) ran at f32, bf16 and int8, with and without
+`--low-memory`, with one and two syntheses at once. One request used the default steps without a reference
+and had a voice caption on v5-Small. The other used a tag, a reference and instructions at 3 steps.
+
+The same M5 (booted December 13 at 13:09 JST, SME2, 4 performance cores, no steal counter on macOS) ran
+`sme` on 4 threads with Q8_0 at int8. Each `say` took the same voice file, seed 3 and the sentence
+「ある日、町いちばんの時計職人のもとに、針の動かない古い懐中時計が持ち込まれました。」
+Every model gave 199 frames and 7.96 s. Each run changed the order over 8 rounds after a warm-up, alternating
+fe163a0's MF with 641cb97's MF and both PDDs. The pairs are the median seconds of sampling and of the whole
+command, loading and writing the WAV included. The last two columns give the first run's median peak RSS and
+the share of the 4 threads' SMOPA peak used in sampling (4,275 G ops/s, memory read 83 GB/s).
+
+| Model | Run 1 | Run 2 | Run 3 | MiB | Share |
+|---|---|---|---|---|---|
+| v5-Small-MF on fe163a0 | 0.182 / 0.599 | 0.398 / 1.025 | 0.670 / 1.465 | 1,824 | 56% |
+| v5-Small-MF | 0.182 / 0.595 | 0.390 / 1.002 | 0.704 / 1.502 | 1,824 | 56% |
+| PDD4 | 0.181 / 0.596 | 0.401 / 1.187 | 0.635 / 1.505 | 1,841 | 57% |
+| PDD2 | 0.091 / 0.507 | 0.156 / 0.831 | 0.325 / 1.176 | 1,840 | 56% |
+
+PDD2 took half the multiply-adds of PDD4 in sampling (109,704,458,240 against 219,408,916,480, MF
+219,437,752,320). Its whole command took 15 to 22% less time than MF's. PDD4 showed no repeatable gain.
+Other agents shared the machine. Even within run 1 MF took 0.593 to 1.040 s, and in every round of run 3
+another process reached at least 3 cores. On v5-Small at 40 steps the same comparison with fe163a0 (4, 5 and
+4 rounds) gave 8.897 to 4.842, 6.385 to 6.427 and 7.511 to 6.305 s. The spread hides small changes on either
+existing model.
 
 ### Open questions
 
