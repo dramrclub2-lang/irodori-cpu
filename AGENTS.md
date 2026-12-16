@@ -1104,7 +1104,8 @@ falls apart halfway); the checks give both runtimes the same input, so that does
 Every bound of `tests/bounds.h` held; the prefix encoder is held to the speaker encoder's 30 dB, 20 from a Q8_0 file.
 A request without a continuation gave the same audio as ff52ef4 byte for byte on c668e91 and 95fe4fc, in 11 `say` runs
 each (both models, f32 from the F16 files and int8 from the Q8_0 files, voice none and a voice file, a tag, a voice and
-a style caption, `--low-memory`).
+a style caption, `--low-memory`). A continuation gave the same audio with and without `--low-memory`, on v5-Small-MF in
+a voice file and on v5-Small with a tag and a voice caption, at int8 from the Q8_0 files (6e5b31c).
 
 The official runtime predicts a continuation's length from its text alone; speech.cpp from the two texts joined less
 the original text alone, which `voice-check` gave as 129, 133, 46, 129 and 102 frames where the text alone gave 115,
