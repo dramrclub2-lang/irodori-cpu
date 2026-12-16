@@ -18,7 +18,11 @@ SpeechOutput::Encoder SpeechOutput::select(const std::string & format) {
         type_ = "audio/flac";
         return FlacEncoder(rate_);
     }
-    throw RequestError("unsupported", "response_format takes wav, pcm or flac", "response_format");
+    if (format == "opus") {
+        type_ = "audio/ogg";
+        return audio::OpusEncoder(rate_);
+    }
+    throw RequestError("unsupported", "response_format takes wav, pcm, flac or opus", "response_format");
 }
 
 void SpeechOutput::write(const float * samples, size_t n) {

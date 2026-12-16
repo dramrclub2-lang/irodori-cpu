@@ -65,8 +65,9 @@ irodori-cpu serve irodori-tts-v5-mf irodori-tts-v5 --model-alias tts-1=irodori-t
 | `wav`（既定） | 48 kHz の WAVE ファイルを、全体ができてから返します。 |
 | `pcm` | ヘッダーのない 24 kHz の PCM を、最初の文の音声ができたところから順に返します。`"sample_rate":48000` を加えると 48 kHz になります。 |
 | `flac` | 48 kHz の音声を可逆圧縮し、順に返します。 |
+| `opus` | 48 kHz の音声を 64 kbps の Opus にして Ogg に入れ、順に返します。 |
 
-いずれも16ビット、モノラルです。`pcm` は符号付きのリトルエンディアンです。応答の `X-Sample-Rate` でサンプリングレート、`X-Speech-Seed` で使った乱数の種が分かります。`mp3`、`aac`、`opus` を指定すると `unsupported` を返します。
+どれもモノラルで、`wav`、`pcm`、`flac` は16ビットです。`pcm` は符号付きのリトルエンディアンです。応答の `X-Sample-Rate` でサンプリングレート、`X-Speech-Seed` で使った乱数の種が分かります。`mp3` と `aac` を指定すると `unsupported` を返します。
 
 ### SSE で少しずつ受け取る
 

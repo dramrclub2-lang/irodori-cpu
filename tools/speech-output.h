@@ -5,6 +5,7 @@
 #include <variant>
 
 #include "audio/flac.h"
+#include "audio/opus.h"
 #include "audio/pcm.h"
 #include "http.h"
 
@@ -17,7 +18,7 @@ public:
     void finish();
 
 private:
-    using Encoder = std::variant<PcmEncoder, FlacEncoder>;
+    using Encoder = std::variant<PcmEncoder, FlacEncoder, audio::OpusEncoder>;
     Encoder select(const std::string & format);
     void send(std::string & bytes);
 
