@@ -1143,6 +1143,12 @@ apart under the load; the default takes the 4 performance cores. A Q8_0 file's t
 (a3ce0e1) then took the text stage from 0.85 to 0.64 s and `sme` at int8 from RTFx 16.29 to 16.71, alternately over 3
 rounds.
 
+CI's Linux arm64 archive of d1776bd (GCC 11) on a GCP c4a-highcpu-4 (Neoverse V2, 4 cores with i8mm, BF16 and SVE2,
+Ubuntu 22.04 with glibc 2.35, booted 2026-12-16 07:05 UTC, steal 0%): `pull` fetched the three files, `i8mm` was
+chosen, `tests/say-snr.py` gave 87.4 dB at f32 for `i8mm`, `dotprod` and `neon`, and worker-check and serve-check
+passed. `bench/release-runs.py`, v5-Small-MF's Q8_0 file at int8 in a voice file (142.3 s of speech), 2 rounds: RTFx
+7.196 and 7.210 on 4 threads (sampling 7.43 s, codec 10.64 s, the peak 908 MiB) and 3.658 and 3.666 on 2 (888 MiB).
+
 ### Continuations
 
 The checks of a continuation against the official implementation on an Apple M5 with the plain kernels (2026-12-16,
@@ -1240,6 +1246,14 @@ connections could hold 1 GiB of such bodies and the samples decoded from them, s
 headers until it is answered against 64 MiB for all of them, and refuses one past that with 503 `server_busy` before
 reading it.
 
+Those are macOS's resident sets, which count the model file's mapped pages. On Linux `Gguf::release`'s MADV_DONTNEED
+drops them once packed; macOS's MADV_DONTNEED only lowers their priority, and the resident set stays about 900 MiB above
+the memory footprint that `/usr/bin/time -l` gives beside it, near the 1.04 GB of the file a load reads. The footprint
+does not count clean file pages, which the kernel takes back at no cost. The same `say` runs with
+CI's macOS archive of d1776bd (2026-12-16): 781 MiB of footprint without a continuation (1,679 MiB resident), and 1,124,
+1,691 and 1,778 MiB after 1, 10 and 60 s (2,222, 2,790 and 2,876 MiB resident). So a continuation after 10 s or more
+still holds about 0.9 GiB more, of which about 200 MiB is its weights.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
@@ -1248,8 +1262,8 @@ reading it.
 - `avx-vnni` has not run on a CPU it is chosen on (Intel's Alder Lake and later clients), only forced on the Zen 5 and
   Sapphire Rapids, so its speed is not known.
 - 0.1.8's release archive stops with SIGILL on x86 CPUs without AVX-512 (The AVX2 set, above).
-- No ARM set has run on a core but the M5's and GitHub's runners': the Cortex-A53, A72 and A76, other Neoverse cores,
-  Apple's M1 to M4 and SME on Linux are not measured.
+- No ARM set has run on a core but the M5's, GitHub's runners' and a Neoverse V2's (The ARM sets, above): the
+  Cortex-A53, A72 and A76, other Neoverse cores, Apple's M1 to M4 and SME on Linux are not measured.
 - bf16's rounding of the products' inputs costs the codec 3% on Zen 5 since the sets share it (Every AVX-512 CPU,
   above); a build of the shared code for `avx512` and `amx` alone, with AVX512_BF16, would take it back.
 - On Sapphire Rapids vdpbf16ps ran bf16 slower than `avx512-skx`'s FMA (above). Muse's Intel host (Cooper Lake) has
@@ -1261,8 +1275,8 @@ reading it.
   `sme` (Continuations, above); why it gains so little from threads, and Muse's time, are not known. Running it at the
   codec's precision would be a part of `--precision`. speech.cpp's own continuation length collapses near the clip
   (above); its fix in speech.cpp was started on 2026-12-16.
-- A continuation raised the peak memory by about 1.1 GiB after 10 s of speech or more, of which about 200 MiB is its
-  weights (Continuations, above); the rest is not attributed, and Linux and Muse were not measured.
+- A continuation raised the memory footprint by about 0.9 GiB after 10 s of speech or more on the M5, of which about
+  200 MiB is its weights (Continuations, above); the rest is not attributed, and Linux and Muse were not measured.
 - On Muse the codec took 61 to 64% of a long text's time with 0.1.2 and 57% with 0.1.8, the sampling 38% (above), and
   Muse runs at 0.42 to 0.45 of the development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and
   reads memory at about 0.4 of that machine's core (the probe above), so a gain there carries over. 0.1.7 ran 1.20
