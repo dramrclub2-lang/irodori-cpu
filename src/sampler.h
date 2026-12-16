@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -92,7 +93,8 @@ public:
                                 const Guidance & g, bool tags, std::vector<float> * out = nullptr);
 
     /** The latent [frames, 32] reached from `noise` in `steps` steps. */
-    std::vector<float> sample(const Dit::Prepared & p, std::vector<float> noise, int64_t frames, int steps, const Guidance & g, bool tags);
+    std::vector<float> sample(const Dit::Prepared & p, std::vector<float> noise, int64_t frames, int steps, const Guidance & g, bool tags,
+                              const std::function<bool()> & cancelled = nullptr);
 
     /** Whether the tags need a branch of their own, the text without them: their scale is not the text's, or their range starts later. */
     static bool tags_guided(const Guidance & g);

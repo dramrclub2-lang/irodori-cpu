@@ -30,7 +30,7 @@ public:
     std::vector<int32_t> tokens(const std::string & text) const;
 
     /** The ids of `text` as it is, <s> first; throws, naming it as `what`, when there are more than `most`. */
-    std::vector<int32_t> ids(const std::string & text, int64_t most, const std::string & what) const;
+    std::vector<int32_t> ids(const std::string & text, int64_t most, const std::string & what, const char * option = "text") const;
 
     /** Called with the backbone's hidden states [T, 768]: the embeddings, then each layer's output, the last normed. */
     using Hidden = std::function<void(int index, const std::vector<float> & x)>;

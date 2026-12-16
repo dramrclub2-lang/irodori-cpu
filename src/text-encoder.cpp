@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "error.h"
 #include "parallel.h"
 #include "stages.h"
 #include "text-normalizer.h"
@@ -178,10 +179,11 @@ std::vector<int32_t> TextEncoder::tokens(const std::string & text) const {
     return ids(normalized, max_tokens_, "the text");
 }
 
-std::vector<int32_t> TextEncoder::ids(const std::string & text, int64_t most, const std::string & what) const {
+std::vector<int32_t> TextEncoder::ids(const std::string & text, int64_t most, const std::string & what, const char * option) const {
     std::vector<int32_t> ids = tokenizer_.encode(text);
     if ((int64_t) ids.size() > most) {
-        throw std::runtime_error(what + " is " + std::to_string(ids.size()) + " tokens long and Irodori-TTS takes at most " + std::to_string(most));
+        throw RequestError("out_of_range", what + " is " + std::to_string(ids.size()) + " tokens long and Irodori-TTS takes at most " +
+                                               std::to_string(most), option);
     }
     return ids;
 }

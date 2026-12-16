@@ -51,6 +51,8 @@ struct Request {
     std::optional<TailCut> tail;       // none for the model's own
     /** The sampler's noise [frames, 32] and, in noise mode, the speaker's draw, instead of the seed's (for checks). */
     std::vector<float> noise, speaker_draw;
+    /** May be called on any thread. Once true, stop the request and discard its remaining samples. */
+    std::function<bool()> cancelled;
 };
 
 /** Configures glibc malloc arenas/trimming for low-memory mode; call before spawning worker threads. */

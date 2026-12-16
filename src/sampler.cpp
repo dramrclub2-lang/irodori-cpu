@@ -290,12 +290,14 @@ std::vector<float> Sampler::velocity(const Dit::Prepared & p, const std::vector<
     return v;
 }
 
-std::vector<float> Sampler::sample(const Dit::Prepared & p, std::vector<float> x, int64_t frames, int steps, const Guidance & g, bool tags) {
+std::vector<float> Sampler::sample(const Dit::Prepared & p, std::vector<float> x, int64_t frames, int steps, const Guidance & g, bool tags,
+                                   const std::function<bool()> & cancelled) {
     const std::vector<float> times = schedule(steps, g.sway);
     if (g.truncation) {
         for (float & v : x) v = v * *g.truncation;
     }
     for (int i = 0; i < steps; i++) {
+        if (cancelled && cancelled()) return {};
         const std::vector<float> v = velocity(p, x, frames, times, i, g, tags);
         const float dt = times[(size_t) i + 1] - times[(size_t) i];
         for (size_t j = 0; j < x.size(); j++) x[j] = x[j] + v[j] * dt;

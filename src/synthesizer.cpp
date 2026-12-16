@@ -137,6 +137,7 @@ Voice Synthesizer::load_voice(const std::string & path) const {
 }
 
 Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice, const Audio & send) {
+    if (r.cancelled && r.cancelled()) return {};
     // The request's settings, checked as speech.cpp's Synthesizer::check() checks them, before any work.
     const bool reference = voice.tokens > 0;
     if (r.guidance && meanflow()) throw std::logic_error("a MeanFlow model takes no guidance");
@@ -173,6 +174,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     out.tokens = (int64_t) ids.size();
     Conditions c;
     c.text = text_.encode(ids);
+    if (r.cancelled && r.cancelled()) return {};
     c.text_tokens = out.tokens;
     if (untagged && Sampler::tags_guided(guidance)) {
         // The text without its tags, for the branch of the guidance that leaves them out.
@@ -186,7 +188,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
             c.caption = cached->state;
             c.caption_tokens = cached->tokens;
         } else {
-            const std::vector<int32_t> ids_c = text_.ids(caption, caption_max_tokens_, "the voice caption");
+            const std::vector<int32_t> ids_c = text_.ids(caption, caption_max_tokens_, "the voice caption", "voice_caption");
             c.caption = text_.encode(ids_c, Condition::Caption);
             c.caption_tokens = (int64_t) ids_c.size();
             if (low_memory_) caption_cache_.put(caption, {c.caption, c.caption_tokens});
@@ -197,7 +199,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
             c.style = cached->state;
             c.style_tokens = cached->tokens;
         } else {
-            const std::vector<int32_t> ids_s = text_.ids(style, style_max_tokens_, "the style caption");
+            const std::vector<int32_t> ids_s = text_.ids(style, style_max_tokens_, "the style caption", "instructions");
             c.style = text_.encode(ids_s, Condition::Style);
             c.style_tokens = (int64_t) ids_s.size();
             if (low_memory_) style_cache_.put(style, {c.style, c.style_tokens});
@@ -219,6 +221,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
         trim_memory();
     }
     out.frames = length.frames;
+    if (r.cancelled && r.cancelled()) return {};
 
     scope.emplace(out.stages, Stage::Prepare);
     const size_t n = (size_t) length.frames * latent_dim_, m = guidance.speaker_noise ? voice.speaker.size() : 0;
@@ -240,7 +243,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
 
     t0 = std::chrono::steady_clock::now();
     scope.emplace(out.stages, Stage::Sampling);
-    x = sampler_->sample(prepared, std::move(x), length.frames, steps, guidance, c.untagged_tokens > 0);
+    x = sampler_->sample(prepared, std::move(x), length.frames, steps, guidance, c.untagged_tokens > 0, r.cancelled);
     if (low_memory_) {
         sampler_.reset();
         dit_.reset();
@@ -248,6 +251,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
         trim_memory();
     }
     out.sampling_seconds = seconds_since(t0);
+    if (r.cancelled && r.cancelled()) return {};
 
     int64_t samples = length.samples;
     if (!tail.keep) {
@@ -269,14 +273,15 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
             sent += std::max<int64_t>(n, 0);
         };
     }
-    out.samples = codec_->decode(x, nullptr, emit);
-    out.samples.resize((size_t) samples);
+    out.samples = codec_->decode(x, nullptr, emit, r.cancelled);
     if (low_memory_) {
         codec_->release_buffers();
         codec_.reset();
         trim_memory();
     }
     out.codec_seconds = seconds_since(t0);
+    if (r.cancelled && r.cancelled()) return {};
+    out.samples.resize((size_t) samples);
     scope.reset();
     return out;
 }

@@ -23,7 +23,8 @@ public:
     using Emit = std::function<void(const float * samples, int64_t n)>;
 
     /** The samples of latent[frames, 32], decoded at once: frames * hop of them. One call at a time, as it keeps buffers. */
-    std::vector<float> decode(const std::vector<float> & latent, const Stage & stage = nullptr, const Emit & emit = nullptr) const;
+    std::vector<float> decode(const std::vector<float> & latent, const Stage & stage = nullptr, const Emit & emit = nullptr,
+                              const std::function<bool()> & cancelled = nullptr) const;
 
     /** Frees the decoder's persistent buffers and per-thread chunk/kernel scratch. */
     void release_buffers();

@@ -155,7 +155,8 @@ void Codec::release_buffers() {
     });
 }
 
-std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage & stage, const Emit & emit) const {
+std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage & stage, const Emit & emit,
+                                 const std::function<bool()> & cancelled) const {
     if (latent.size() % latent_dim_ != 0) throw std::runtime_error("the latent is not whole frames");
     int64_t t = (int64_t) latent.size() / latent_dim_;
     if (t == 0) return {};
@@ -198,6 +199,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     report("codec_conv_in", x, c);
 
     for (size_t b = 0; b < prefix_blocks; b++) {
+        if (cancelled && cancelled()) return {};
         const std::string blk = "codec.dec.blk." + std::to_string(b);
         const Conv & up = conv(blk + ".up");
         if (up.in != c || up.k != 2 * rates_[b]) throw std::runtime_error(blk + ".up does not fit its input or its rate");
@@ -288,6 +290,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
     std::vector<char> done(emit ? (size_t) n_chunks : 0);
     int64_t emitted = 0;
     parallel_for(n_chunks, [&](int64_t ch) {
+        if (cancelled && cancelled()) return;
         if (max_chunk_elems > t_chunk_cap) {
             for (auto & b : t_chunk_buf) b = allocate_pages<float>((size_t) max_chunk_elems);
             t_chunk_cap = max_chunk_elems;
@@ -343,6 +346,7 @@ std::vector<float> Codec::decode(const std::vector<float> & latent, const Stage 
             emit(samples.data() + from, to - from);
         }
     });
+    if (cancelled && cancelled()) return {};
     return samples;
 }
 
