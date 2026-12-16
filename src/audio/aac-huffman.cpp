@@ -33,67 +33,81 @@ int section_header_bits(int sect_len, bool is_short) {
     return 4 + (sect_len / esc + 1) * len_bits;
 }
 
-}  // namespace
+// The largest band holds 160 pairs. Even the escape book needs fewer
+// than 64 bits per pair, so the seven counts fit in 16-bit lanes.
+struct PairBits {
+    uint16_t bits[7]{};
+};
 
-int spectral_band_bits(const int * q, int len, int cb) {
-    if (cb == 0) {
-        for (int i = 0; i < len; i++) {
-            if (q[i] != 0) return kInfBits;
-        }
-        return 0;
-    }
-    const Codebook & book = kCodebooks[cb];
-    int bits = 0;
-    if (book.dim == 4) {
-        if (!book.is_unsigned) {
-            // CB 1, 2: signed quads in [-1, 1], mod = 3, off = 1.
-            for (int i = 0; i < len; i += 4) {
-                const int w = q[i], x = q[i + 1], y = q[i + 2], z = q[i + 3];
-                if (std::abs(w) > 1 || std::abs(x) > 1 || std::abs(y) > 1 || std::abs(z) > 1) return kInfBits;
-                const int idx = ((w + 1) * 27) + ((x + 1) * 9) + ((y + 1) * 3) + (z + 1);
-                bits += book.len[idx];
-            }
-        } else {
-            // CB 3, 4: unsigned quads in [0, 2], mod = 3, sign bits follow.
-            for (int i = 0; i < len; i += 4) {
-                const int aw = std::abs(q[i]), ax = std::abs(q[i + 1]);
-                const int ay = std::abs(q[i + 2]), az = std::abs(q[i + 3]);
-                if (aw > 2 || ax > 2 || ay > 2 || az > 2) return kInfBits;
-                const int idx = (aw * 27) + (ax * 9) + (ay * 3) + az;
-                bits += book.len[idx] + (aw != 0) + (ax != 0) + (ay != 0) + (az != 0);
+const auto & pair_costs() {
+    static const auto table = [] {
+        std::array<PairBits, 33 * 33> t{};
+        for (int x = -16; x <= 16; ++x) {
+            for (int y = -16; y <= 16; ++y) {
+                auto & pair = t[(x + 16) * 33 + y + 16];
+                for (int cb = 5; cb <= 11; ++cb) {
+                    const Codebook & book = kCodebooks[cb];
+                    if (std::max(std::abs(x), std::abs(y)) > book.lav) continue;
+                    if (book.is_unsigned) {
+                        const int index = std::abs(x) * (book.lav + 1) + std::abs(y);
+                        pair.bits[cb - 5] = book.len[index] + (x != 0) + (y != 0);
+                    } else {
+                        pair.bits[cb - 5] = book.len[(x + 4) * 9 + y + 4];
+                    }
+                }
             }
         }
-    } else if (!book.is_unsigned) {
-        // CB 5, 6: signed pairs in [-4, 4], mod = 9, off = 4.
-        for (int i = 0; i < len; i += 2) {
-            const int y = q[i], z = q[i + 1];
-            if (std::abs(y) > 4 || std::abs(z) > 4) return kInfBits;
-            const int idx = (y + 4) * 9 + (z + 4);
-            bits += book.len[idx];
-        }
-    } else if (cb < 11) {
-        // CB 7, 8 (lav=7, mod=8) and CB 9, 10 (lav=12, mod=13).
-        const int lav = book.lav;
-        const int mod = lav + 1;
-        for (int i = 0; i < len; i += 2) {
-            const int ay = std::abs(q[i]), az = std::abs(q[i + 1]);
-            if (ay > lav || az > lav) return kInfBits;
-            const int idx = ay * mod + az;
-            bits += book.len[idx] + (ay != 0) + (az != 0);
-        }
-    } else {
-        // CB 11: unsigned pairs with escape >= 16, mod = 17.
-        for (int i = 0; i < len; i += 2) {
-            const int ay = std::abs(q[i]), az = std::abs(q[i + 1]);
-            const int ty = std::min(ay, 16);
-            const int tz = std::min(az, 16);
-            bits += book.len[ty * 17 + tz] + (ay != 0) + (az != 0);
-            if (ay >= 16) bits += escape_bits(ay);
-            if (az >= 16) bits += escape_bits(az);
-        }
-    }
-    return bits;
+        return t;
+    }();
+    return table;
 }
+
+void band_costs(const int * q, int width, int * costs) {
+    const auto & table = pair_costs();
+    PairBits sum;
+    int peak = 0;
+    int escapes = 0;
+    for (int i = 0; i < width; i += 2) {
+        const int x = q[i], y = q[i + 1];
+        const int ax = std::abs(x), ay = std::abs(y);
+        peak = std::max({peak, ax, ay});
+        if (ax >= 16) escapes += escape_bits(ax);
+        if (ay >= 16) escapes += escape_bits(ay);
+        const auto & pair = table[(std::clamp(x, -16, 16) + 16) * 33 + std::clamp(y, -16, 16) + 16];
+        for (int j = 0; j < 7; ++j) sum.bits[j] += pair.bits[j];
+    }
+    costs[0] = peak ? kInfBits : 0;
+    std::fill(costs + 1, costs + 5, kInfBits);
+    for (int cb = 5; cb <= 10; ++cb) costs[cb] = peak <= kCodebooks[cb].lav ? sum.bits[cb - 5] : kInfBits;
+    costs[11] = sum.bits[6] + escapes;
+    if (peak > 2) return;
+
+    int a = 0, b = 0, c = 0, d = 0;
+    for (int i = 0; i < width; i += 4) {
+        const int w = q[i], x = q[i + 1], y = q[i + 2], z = q[i + 3];
+        if (peak <= 1) {
+            const int idx = 40 + w * 27 + x * 9 + y * 3 + z;
+            a += kCodebooks[1].len[idx];
+            b += kCodebooks[2].len[idx];
+        }
+        const int idx = std::abs(w) * 27 + std::abs(x) * 9 + std::abs(y) * 3 + std::abs(z);
+        const int signs = (w != 0) + (x != 0) + (y != 0) + (z != 0);
+        c += kCodebooks[3].len[idx] + signs;
+        d += kCodebooks[4].len[idx] + signs;
+    }
+    if (peak <= 1) {
+        costs[1] = a;
+        costs[2] = b;
+    }
+    costs[3] = c;
+    costs[4] = d;
+    // A zero band inside a nonzero section also repeats the previous scalefactor.
+    if (peak == 0) {
+        for (int cb = 1; cb <= 11; ++cb) ++costs[cb];
+    }
+}
+
+}  // namespace
 
 SectionPlan plan_sections(const int * q_grouped,
                           bool is_short,
@@ -109,56 +123,48 @@ SectionPlan plan_sections(const int * q_grouped,
     int group_off = 0;
     for (int g = 0; g < num_groups; g++) {
         const int gl = group_len[g];
-        // Precompute per-band costs for every codebook 0..11.
         int band_cost[kMaxSfbLong][12];
-        bool band_is_zero[kMaxSfbLong]{};
-
-        int off = group_off;
-        for (int s = 0; s < max_sfb; s++) {
-            const int width = (swb_offset[s + 1] - swb_offset[s]) * gl;
-            const int * qs = q_grouped + off;
-            off += width;
-
-            bool all_zero = true;
-            for (int i = 0; i < width; i++) {
-                if (qs[i] != 0) {
-                    all_zero = false;
-                    break;
+        int dp[kMaxSfbLong + 1]{};
+        int prev_s[kMaxSfbLong + 1], prev_cb[kMaxSfbLong + 1];
+        int cost[12], start[12]{};
+        std::fill(cost, cost + 12, kInfBits);
+        const int header = section_header_bits(1, is_short);
+        const int escape = is_short ? 7 : 31;
+        for (int s = 1; s <= max_sfb; ++s) {
+            const int width = (swb_offset[s] - swb_offset[s - 1]) * gl;
+            band_costs(q_grouped + group_off, width, band_cost[s - 1]);
+            group_off += width;
+            dp[s] = kInfBits;
+            for (int cb = 0; cb < 12; ++cb) {
+                const int bits = band_cost[s - 1][cb];
+                if (bits == kInfBits) {
+                    cost[cb] = kInfBits;
+                    continue;
                 }
-            }
-            band_is_zero[s] = all_zero;
-            for (int cb = 0; cb < 12; cb++) {
-                int c = spectral_band_bits(qs, width, cb);
-                // Account for the 1-bit dpcm=0 scalefactor cost if an all-zero band merges into a non-zero section.
-                if (all_zero && cb != 0 && c < kInfBits) c += 1;
-                band_cost[s][cb] = c;
-            }
-        }
-        group_off = off;
-
-        // DP over sections: dp[s] = min (section header + spectral) bits for bands [0..s).
-        int dp[kMaxSfbLong + 1];
-        int prev_s[kMaxSfbLong + 1];
-        int prev_cb[kMaxSfbLong + 1];
-        std::fill(dp, dp + max_sfb + 1, kInfBits);
-        dp[0] = 0;
-        prev_s[0] = -1;
-        prev_cb[0] = -1;
-
-        for (int s = 1; s <= max_sfb; s++) {
-            for (int cb = 0; cb < 12; cb++) {
-                if (band_cost[s - 1][cb] >= kInfBits) continue;
-                int spec_b = 0;
-                for (int k = s - 1; k >= 0; k--) {
-                    if (band_cost[k][cb] >= kInfBits) break;
-                    spec_b += band_cost[k][cb];
-                    if (dp[k] >= kInfBits) continue;
-                    const int cand = dp[k] + section_header_bits(s - k, is_short) + spec_b;
-                    if (cand < dp[s]) {
-                        dp[s] = cand;
-                        prev_s[s] = k;
-                        prev_cb[s] = cb;
+                // Extending all possible starts adds the same cost unless
+                // the winner needs another section length field.
+                const int fresh = dp[s - 1] + header;
+                if (fresh <= cost[cb]) {
+                    start[cb] = s - 1;
+                    cost[cb] = fresh;
+                } else if ((s - start[cb]) % escape == 0) {
+                    int tail = 0;
+                    cost[cb] = fresh;
+                    start[cb] = s - 1;
+                    for (int i = s - 2; i >= 0 && band_cost[i][cb] != kInfBits; --i) {
+                        tail += band_cost[i][cb];
+                        const int value = dp[i] + section_header_bits(s - i, is_short) + tail;
+                        if (value < cost[cb]) {
+                            cost[cb] = value;
+                            start[cb] = i;
+                        }
                     }
+                }
+                cost[cb] += bits;
+                if (cost[cb] < dp[s]) {
+                    dp[s] = cost[cb];
+                    prev_s[s] = start[cb];
+                    prev_cb[s] = cb;
                 }
             }
         }
@@ -178,7 +184,7 @@ SectionPlan plan_sections(const int * q_grouped,
                 plan.sfb_cb[g][s] = sec.cb;
                 // Subtract the +1 zero-band scalefactor estimate back out of spectral_bits (counted in sf bits).
                 int real_spec = band_cost[s][sec.cb];
-                if (band_is_zero[s] && sec.cb != 0) real_spec -= 1;
+                if (band_cost[s][0] == 0 && sec.cb != 0) real_spec -= 1;
                 plan.spectral_bits += real_spec;
             }
         }

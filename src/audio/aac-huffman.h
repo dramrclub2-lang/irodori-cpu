@@ -42,10 +42,6 @@ struct SectionPlan {
     int spectral_bits = 0;
 };
 
-// Count exact spectral bits for a slice of quantized coefficients using codebook cb (0..11).
-// Returns a large sentinel if any coefficient exceeds the codebook's range.
-int spectral_band_bits(const int * q, int len, int cb);
-
 // Compute optimal section_data() partitioning across all window groups via dynamic programming.
 // q_grouped holds interleaved spectral coefficients in bitstream order (group -> sfb -> win -> bin).
 SectionPlan plan_sections(const int * q_grouped,
