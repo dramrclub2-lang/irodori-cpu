@@ -63,7 +63,4 @@ extern const float kAnalysisWindow[512];
 int bitrate_index(int bitrate_kbps);
 int sample_rate_index(int sample_rate);
 
-// Precomputed pow(i, 4/3) for i in 0..8206 (max quantized MP3 line is 8191 + 15 = 8206).
-float pow43(int ix);
-
 }  // namespace irodori::audio::mp3

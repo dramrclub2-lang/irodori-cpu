@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "audio/mp3-psycho.h"
+
 namespace irodori::audio::mp3 {
 
 namespace {
@@ -12,7 +14,7 @@ constexpr int kMaxQuant = 8191;
 constexpr int kMaxPart23Bits = 4095;  // 12-bit part2_3_length field limit
 constexpr float kQuantOffset = 0.4054f;
 
-// 2^(step * -3/16) for step in [-256..+255], and 2^(step * 1/4) for dequantization.
+// 2^(step * -3/16) for step in [-256..+255].
 float quant_mult(int step_q) {
     static const auto tbl = [] {
         struct T { float v[512]; };
@@ -24,27 +26,14 @@ float quant_mult(int step_q) {
     return std::pow(2.0f, -0.1875f * static_cast<float>(step_q));
 }
 
-float dequant_mult(int step_q) {
-    static const auto tbl = [] {
-        struct T { float v[512]; };
-        T t{};
-        for (int i = 0; i < 512; i++) t.v[i] = std::pow(2.0f, 0.25f * static_cast<float>(i - 256));
-        return t;
-    }();
-    if (step_q >= -256 && step_q < 256) return tbl.v[step_q + 256];
-    return std::pow(2.0f, 0.25f * static_cast<float>(step_q));
-}
-
 int lowpass_line(int sample_rate, int bitrate_kbps, int total_lines) {
     float cutoff_hz = 20500.0f;
     if (bitrate_kbps <= 32) cutoff_hz = 9500.0f;
     else if (bitrate_kbps <= 40) cutoff_hz = 11000.0f;
     else if (bitrate_kbps <= 48) cutoff_hz = 12500.0f;
     else if (bitrate_kbps <= 56) cutoff_hz = 14000.0f;
-    else if (bitrate_kbps <= 64) cutoff_hz = 15500.0f;
-    else if (bitrate_kbps <= 80) cutoff_hz = 17000.0f;
-    else if (bitrate_kbps <= 96) cutoff_hz = 18500.0f;
-    else if (bitrate_kbps <= 112) cutoff_hz = 19500.0f;
+    else if (bitrate_kbps <= 64) cutoff_hz = 16800.0f;
+    else if (bitrate_kbps <= 80) cutoff_hz = 18500.0f;
     else if (bitrate_kbps <= 160) cutoff_hz = 20500.0f;
     else if (bitrate_kbps <= 192) cutoff_hz = 21500.0f;
     else cutoff_hz = 24000.0f;
@@ -89,7 +78,8 @@ void quantize_lines(const float * xr_abs,
             ix[i] = 0;
             continue;
         }
-        const int q = static_cast<int>(xr34[i] * quant_mult(base - shift_q[i]) + kQuantOffset);
+        const float scaled = xr34[i] * quant_mult(base - shift_q[i]);
+        const int q = static_cast<int>(scaled + (scaled >= 1 ? 0.48f : kQuantOffset));
         ix[i] = xr_sign[i] ? -q : q;
     }
 }
@@ -160,14 +150,7 @@ bool inner_loop(const float * xr_abs,
 
 }  // namespace
 
-void quantize_granule(const float * xr_in,
-                      const PsychoResult & psy,
-                      int block_type,
-                      int sr_index,
-                      int bitrate_kbps,
-                      int target_bits,
-                      int max_bits,
-                      GranuleData & gr) {
+void quantize_granule(const float * xr_in, int block_type, int sr_index, int bitrate_kbps, int budget, GranuleData & gr) {
     gr = GranuleData{};
     gr.block_type = block_type;
 
@@ -209,202 +192,17 @@ void quantize_granule(const float * xr_in,
         return;
     }
 
-    const int hard_limit = std::min(max_bits, kMaxPart23Bits);
-    const int budget = std::clamp(target_bits, 0, hard_limit);
-
-    // Build per-band masking thresholds xmin in MDCT energy units.
-    const int n_sfb = (block_type == kBlockShort) ? 36 : 21;  // 12*3 short or 21 long scalefactored bands
-    float xmin[36]{};
-    float band_energy[36]{};
-
-    if (block_type == kBlockShort) {
-        const int * sfb = kSfbShort[sr_index];
-        for (int s = 0; s < 12; s++) {
-            const int w_len = sfb[s + 1] - sfb[s];
-            for (int w = 0; w < 3; w++) {
-                const int base = 3 * sfb[s] + w * w_len;
-                float e = 0.0f;
-                for (int j = 0; j < w_len; j++) e += xr_abs[base + j] * xr_abs[base + j];
-                const int b = s * 3 + w;
-                band_energy[b] = e;
-                xmin[b] = std::max(psy.ath_short[s], e / psy.smr_short[w][s]);
-            }
-        }
-    } else {
-        const int * sfb = kSfbLong[sr_index];
-        for (int s = 0; s < 21; s++) {
-            float e = 0.0f;
-            for (int i = sfb[s]; i < sfb[s + 1]; i++) e += xr_abs[i] * xr_abs[i];
-            band_energy[s] = e;
-            xmin[s] = std::max(psy.ath_long[s], e / psy.smr_long[s]);
-        }
+    budget = std::clamp(budget, 0, kMaxPart23Bits);
+    shape_noise(xr, sr_index, bitrate_kbps, gr);
+    if (compute_part2_bits(gr) > budget) {
+        gr = GranuleData{};
+        gr.block_type = block_type;
     }
-
-    // Outer loop (noise shaping): iteratively boost scalefactors of bands exceeding xmin.
-    GranuleData best;
-    bool has_best = false;
-    int best_over = 1000;
-    double best_log_nmr = 1e30;
-    double best_dist = 1e30;
-
-    GranuleData cur = gr;
     int shift_q[kSamplesPerGranule];
-
-    for (int iter = 0; iter < 32; iter++) {
-        const int part2 = compute_part2_bits(cur);
-        const int huff_limit = budget - part2;
-        if (huff_limit < 0) break;
-
-        build_line_shifts(cur, sr_index, shift_q);
-        if (!inner_loop(xr_abs, xr34, xr_sign, shift_q, block_type, sr_index, huff_limit,
-                        cur.global_gain, cur.ix, cur.huff)) {
-            break;
-        }
-        cur.part2_3_length = part2 + cur.huff.bits;
-
-        // Evaluate distortion and noise-to-mask ratio per band.
-        int over = 0;
-        double sum_log_nmr = 0.0;
-        double total_dist = 0.0;
-        float nmr[36]{};
-        const int base_g = cur.global_gain - 210;
-
-        if (block_type == kBlockShort) {
-            const int * sfb = kSfbShort[sr_index];
-            for (int s = 0; s < 12; s++) {
-                const int w_len = sfb[s + 1] - sfb[s];
-                for (int w = 0; w < 3; w++) {
-                    const int b = s * 3 + w;
-                    if (band_energy[b] == 0.0f) continue;
-                    const int base = 3 * sfb[s] + w * w_len;
-                    const float scale = dequant_mult(base_g - shift_q[base]);
-                    double d = 0.0;
-                    for (int j = 0; j < w_len; j++) {
-                        const double recon = static_cast<double>(pow43(std::abs(cur.ix[base + j]))) * scale;
-                        const double err = static_cast<double>(xr_abs[base + j]) - recon;
-                        d += err * err;
-                    }
-                    total_dist += d;
-                    nmr[b] = static_cast<float>(d / static_cast<double>(xmin[b]));
-                    if (nmr[b] > 1.0f) {
-                        over++;
-                        sum_log_nmr += std::log(static_cast<double>(nmr[b]));
-                    }
-                }
-            }
-        } else {
-            const int * sfb = kSfbLong[sr_index];
-            for (int s = 0; s < 21; s++) {
-                if (band_energy[s] == 0.0f) continue;
-                const float scale = dequant_mult(base_g - shift_q[sfb[s]]);
-                double d = 0.0;
-                for (int i = sfb[s]; i < sfb[s + 1]; i++) {
-                    const double recon = static_cast<double>(pow43(std::abs(cur.ix[i]))) * scale;
-                    const double err = static_cast<double>(xr_abs[i]) - recon;
-                    d += err * err;
-                }
-                total_dist += d;
-                nmr[s] = static_cast<float>(d / static_cast<double>(xmin[s]));
-                if (nmr[s] > 1.0f) {
-                    over++;
-                    sum_log_nmr += std::log(static_cast<double>(nmr[s]));
-                }
-            }
-            // Include band 21 distortion in tie-breaking total_dist.
-            const float scale21 = dequant_mult(base_g);
-            for (int i = sfb[21]; i < sfb[22]; i++) {
-                const double recon = static_cast<double>(pow43(std::abs(cur.ix[i]))) * scale21;
-                const double err = static_cast<double>(xr_abs[i]) - recon;
-                total_dist += err * err;
-            }
-        }
-
-        const bool better = !has_best ||
-                            (over < best_over) ||
-                            (over == best_over && over == 0 && total_dist < best_dist) ||
-                            (over == best_over && over > 0 && sum_log_nmr < best_log_nmr);
-        if (better) {
-            best = cur;
-            has_best = true;
-            best_over = over;
-            best_log_nmr = sum_log_nmr;
-            best_dist = total_dist;
-        }
-
-        if (over == 0) break;
-
-        // Long-block pre-emphasis check when upper bands consistently exceed masking threshold.
-        if (block_type != kBlockShort && cur.preflag == 0) {
-            int high_over = 0;
-            for (int s = 11; s < 21; s++) {
-                if (nmr[s] > 1.0f) high_over++;
-            }
-            if (high_over >= 6) {
-                cur.preflag = 1;
-                continue;
-            }
-        }
-
-        // Amplify scalefactors on bands with distortion above masking threshold.
-        bool hit_limit = false;
-        if (block_type == kBlockShort) {
-            for (int s = 0; s < 12; s++) {
-                const int lim = (s < 6) ? 15 : 7;
-                for (int w = 0; w < 3; w++) {
-                    if (nmr[s * 3 + w] > 1.0f) {
-                        if (cur.scalefac_s[s][w] >= lim) hit_limit = true;
-                    }
-                }
-            }
-        } else {
-            for (int s = 0; s < 21; s++) {
-                const int lim = (s < 11) ? 15 : 7;
-                if (nmr[s] > 1.0f && cur.scalefac_l[s] >= lim) hit_limit = true;
-            }
-        }
-
-        if (hit_limit) {
-            if (cur.scalefac_scale == 0) {
-                cur.scalefac_scale = 1;
-                if (block_type == kBlockShort) {
-                    for (int s = 0; s < 12; s++) {
-                        for (int w = 0; w < 3; w++) cur.scalefac_s[s][w] = (cur.scalefac_s[s][w] + 1) / 2;
-                    }
-                } else {
-                    for (int s = 0; s < 21; s++) cur.scalefac_l[s] = (cur.scalefac_l[s] + 1) / 2;
-                }
-                continue;
-            }
-            break;
-        }
-
-        if (block_type == kBlockShort) {
-            for (int s = 0; s < 12; s++) {
-                for (int w = 0; w < 3; w++) {
-                    if (nmr[s * 3 + w] > 1.0f) cur.scalefac_s[s][w]++;
-                }
-            }
-        } else {
-            for (int s = 0; s < 21; s++) {
-                if (nmr[s] > 1.0f) cur.scalefac_l[s]++;
-            }
-        }
-        (void) n_sfb;
-    }
-
-    if (has_best) {
-        gr = best;
-    } else {
-        // Fallback if even zero scalefactors exceeded budget (tiny target_bits): retry against hard_limit.
-        cur = GranuleData{};
-        cur.block_type = block_type;
-        build_line_shifts(cur, sr_index, shift_q);
-        inner_loop(xr_abs, xr34, xr_sign, shift_q, block_type, sr_index, hard_limit,
-                   cur.global_gain, cur.ix, cur.huff);
-        cur.part2_bits = 0;
-        cur.part2_3_length = cur.huff.bits;
-        gr = cur;
-    }
+    build_line_shifts(gr, sr_index, shift_q);
+    inner_loop(xr_abs, xr34, xr_sign, shift_q, block_type, sr_index, budget - gr.part2_bits,
+               gr.global_gain, gr.ix, gr.huff);
+    gr.part2_3_length = gr.part2_bits + gr.huff.bits;
 }
 
 }  // namespace irodori::audio::mp3

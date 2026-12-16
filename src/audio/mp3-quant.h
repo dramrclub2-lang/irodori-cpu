@@ -1,7 +1,6 @@
 #pragma once
 
 #include "audio/mp3-huffman.h"
-#include "audio/mp3-psycho.h"
 #include "audio/mp3-tables.h"
 
 namespace irodori::audio::mp3 {
@@ -21,16 +20,7 @@ struct GranuleData {
     int part2_3_length = 0;
 };
 
-// Quantize one granule using nested rate (inner) and noise-shaping (outer) loops.
-// scfsi[0..3] may be set to 1 on granule 1 when sharing long-block scalefactors with granule 0.
-void quantize_granule(const float * xr,
-                      const PsychoResult & psy,
-                      int block_type,
-                      int sr_index,
-                      int bitrate_kbps,
-                      int target_bits,
-                      int max_bits,
-                      GranuleData & gr);
+void quantize_granule(const float * xr, int block_type, int sr_index, int bitrate_kbps, int budget, GranuleData & gr);
 
 // Select minimal scalefac_compress and update gr.part2_bits.
 int compute_part2_bits(GranuleData & gr);

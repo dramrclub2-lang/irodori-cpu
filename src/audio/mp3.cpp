@@ -1,7 +1,6 @@
 #include "audio/mp3.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -24,7 +23,6 @@ using namespace mp3;
 struct Mp3Encoder::Impl {
     struct PendingGranule {
         float xr[kSamplesPerGranule]{};
-        PsychoResult psy;
         int block_type = kBlockNormal;
     };
 
@@ -44,25 +42,22 @@ struct Mp3Encoder::Impl {
     int max_resv_bytes_ = 0;
 
     Filterbank filterbank_;
-    PsychoModel psycho_;
+    AttackDetector attacks_;
 
-    // Input sample accumulation and 3-granule PCM history for PQMF+MDCT aligned psychoacoustics.
     float in_buf_[kSamplesPerGranule]{};
     int in_fill_ = 0;
-    float pcm_hist_[3 * kSamplesPerGranule]{};
     bool has_samples_ = false;
     bool finished_ = false;
 
     // 1-granule lookahead for window-switching state machine.
     bool has_queued_ = false;
-    float queued_pcm_[kSamplesPerGranule]{};
-    PsychoResult queued_psy_;
+    float queued_pcm_[kSamplesPerGranule + AttackDetector::kOffset]{};
+    bool queued_attack_ = false;
     int prev_block_type_ = kBlockNormal;
 
     // Frame accumulator (2 granules per MPEG-1 frame).
     PendingGranule frame_gr_[2];
     int frame_gr_count_ = 0;
-    float avg_pe_ = 600.0f;
 
     // Bit reservoir frame emitter.
     std::deque<PendingFrame> pending_frames_;
@@ -74,8 +69,7 @@ struct Mp3Encoder::Impl {
         : sample_rate_(sample_rate),
           sr_index_(sample_rate_index(sample_rate)),
           bitrate_kbps_(bitrate_kbps),
-          br_index_(bitrate_index(bitrate_kbps)),
-          psycho_(sr_index_ >= 0 ? sr_index_ : 1) {
+          br_index_(bitrate_index(bitrate_kbps)) {
         if (sr_index_ < 0) {
             throw std::invalid_argument("MP3 encoder supports MPEG-1 sample rates 32000, 44100, or 48000 Hz (got " +
                                         std::to_string(sample_rate) + ")");
@@ -106,28 +100,23 @@ struct Mp3Encoder::Impl {
     }
 
     void push_granule(const float * pcm576, std::string & out) {
-        std::memmove(pcm_hist_, pcm_hist_ + kSamplesPerGranule, 2 * kSamplesPerGranule * sizeof(float));
-        std::memcpy(pcm_hist_ + 2 * kSamplesPerGranule, pcm576, kSamplesPerGranule * sizeof(float));
-
-        // Psychoacoustic 1024-pt window starts at index 400 so its center (912) aligns with the PQMF+MDCT core.
-        const PsychoResult next_psy = psycho_.analyze(pcm_hist_ + 400);
-
+        std::memcpy(queued_pcm_ + kSamplesPerGranule, pcm576, AttackDetector::kOffset * sizeof(float));
+        const bool attack = attacks_.analyze(queued_pcm_);
         if (!has_queued_) {
             std::memcpy(queued_pcm_, pcm576, kSamplesPerGranule * sizeof(float));
-            queued_psy_ = next_psy;
+            queued_attack_ = attack;
             has_queued_ = true;
             return;
         }
 
-        const int bt = next_block_type(queued_psy_.attack, next_psy.attack);
+        const int bt = next_block_type(queued_attack_, attack);
         PendingGranule & pg = frame_gr_[frame_gr_count_++];
         pg.block_type = bt;
-        pg.psy = queued_psy_;
         filterbank_.analyze(queued_pcm_, bt, sr_index_, pg.xr);
 
         prev_block_type_ = bt;
         std::memcpy(queued_pcm_, pcm576, kSamplesPerGranule * sizeof(float));
-        queued_psy_ = next_psy;
+        queued_attack_ = attack;
 
         if (frame_gr_count_ == 2) {
             encode_frame(out);
@@ -135,21 +124,17 @@ struct Mp3Encoder::Impl {
         }
     }
 
-    int granule_target_bits(const PendingGranule & pg, int mean_bits, int resv_bits) {
-        avg_pe_ = 0.9f * avg_pe_ + 0.1f * pg.psy.pe;
-        float target = static_cast<float>(mean_bits);
-        const float pe_delta = (pg.psy.pe - avg_pe_) * 0.5f;
-        target += std::clamp(pe_delta, -0.35f * mean_bits, 0.55f * mean_bits);
-        if (pg.block_type == kBlockShort) target *= 1.30f;
+    int granule_target_bits(int block_type, int mean_bits, int resv_bits) const {
+        const int capacity = max_resv_bytes_ * 8;
+        const float adjustment = 0.14f * (resv_bits - 0.675f * capacity);
+        float target = mean_bits + std::clamp(adjustment, -0.18f * mean_bits, 0.55f * mean_bits);
 
-        // Keep reservoir gently half-full on average so transients have headroom without starving stationary frames.
-        const int desired_resv = (max_resv_bytes_ * 8) / 2;
-        if (resv_bits > desired_resv) {
-            target += 0.25f * static_cast<float>(resv_bits - desired_resv);
-        } else if (resv_bits < desired_resv / 2) {
-            target -= 0.20f * static_cast<float>(desired_resv / 2 - resv_bits);
-        }
-        return std::max(64, static_cast<int>(std::lround(target)));
+        // Save most of a full reservoir for the attack itself. Spending it
+        // on the start window leaves audible pre-echo after a pause.
+        const int surplus = std::max(0, resv_bits - 3 * capacity / 4);
+        if (block_type == kBlockShort) target += 0.25f * mean_bits + 2 * surplus;
+        else if (block_type != kBlockNormal) target += 0.25f * surplus;
+        return static_cast<int>(target);
     }
 
     void encode_frame(std::string & out) {
@@ -178,19 +163,15 @@ struct Mp3Encoder::Impl {
         const int mean_gr_bits = (slot_len * 8) / 2;
 
         GranuleData gr[2];
-        int resv_bits = main_data_begin * 8;
-
-        const int min_for_gr1 = std::min(mean_gr_bits / 2, 160);
-        const int max_gr0 = std::max(0, total_avail_bits - min_for_gr1);
-        const int target_gr0 = std::min(granule_target_bits(frame_gr_[0], mean_gr_bits, resv_bits), max_gr0);
-        quantize_granule(frame_gr_[0].xr, frame_gr_[0].psy, frame_gr_[0].block_type, sr_index_, bitrate_kbps_,
-                         target_gr0, max_gr0, gr[0]);
-
-        const int remain_bits = total_avail_bits - gr[0].part2_3_length;
-        const int resv_after_gr0 = std::max(0, resv_bits + mean_gr_bits - gr[0].part2_3_length);
-        const int target_gr1 = std::min(granule_target_bits(frame_gr_[1], mean_gr_bits, resv_after_gr0), remain_bits);
-        quantize_granule(frame_gr_[1].xr, frame_gr_[1].psy, frame_gr_[1].block_type, sr_index_, bitrate_kbps_,
-                         target_gr1, remain_bits, gr[1]);
+        int available = total_avail_bits;
+        for (int g = 0; g < 2; ++g) {
+            const auto & pg = frame_gr_[g];
+            const int reserve = std::max(0, available - (2 - g) * mean_gr_bits);
+            const int limit = available - (g == 0 ? std::min(mean_gr_bits / 2, 160) : 0);
+            const int target = granule_target_bits(pg.block_type, mean_gr_bits, reserve);
+            quantize_granule(pg.xr, pg.block_type, sr_index_, bitrate_kbps_, std::min(target, limit), gr[g]);
+            available -= gr[g].part2_3_length;
+        }
 
         int scfsi[4] = {0, 0, 0, 0};
         optimize_scfsi(gr[0], gr[1], scfsi);

@@ -1,7 +1,5 @@
 #include "audio/mp3-tables.h"
 
-#include <cmath>
-
 namespace irodori::audio::mp3 {
 
 // ISO/IEC 11172-3 Table 3-C.1: polyphase analysis window coefficients C[0..511].
@@ -84,17 +82,6 @@ int sample_rate_index(int sample_rate) {
         if (kSampleRates[i] == sample_rate) return i;
     }
     return -1;
-}
-
-float pow43(int ix) {
-    static const auto table = [] {
-        struct Arr { float v[8207]; };
-        Arr a{};
-        for (int i = 0; i <= 8206; i++) a.v[i] = std::pow(static_cast<float>(i), 4.0f / 3.0f);
-        return a;
-    }();
-    if (ix >= 0 && ix <= 8206) return table.v[ix];
-    return std::pow(static_cast<float>(ix), 4.0f / 3.0f);
 }
 
 }  // namespace irodori::audio::mp3
