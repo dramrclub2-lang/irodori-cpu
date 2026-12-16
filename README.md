@@ -21,7 +21,7 @@
 <p align="center">
   <a href="https://github.com/nyosegawa/irodori-cpu/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyosegawa/irodori-cpu/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://github.com/nyosegawa/irodori-cpu/releases/latest"><img src="https://img.shields.io/github/v/release/nyosegawa/irodori-cpu?style=flat-square" alt="最新のリリース"></a>
-  <img src="https://img.shields.io/badge/Linux-x64%20%C2%B7%20CPU-lightgrey?style=flat-square" alt="Linux x64 の CPU">
+  <img src="https://img.shields.io/badge/CPU-Linux%20x64%20%C2%B7%20arm64%20%C2%B7%20macOS-lightgrey?style=flat-square" alt="Linux の x64 と arm64、macOS の CPU">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
@@ -63,9 +63,12 @@ irodori-cpu say irodori-tts-v5-mf --voice me.voice.gguf --text "[笑い]明日�
 # 声と話し方を言葉で指定する(v5-Small だけ)
 irodori-cpu say irodori-tts-v5 --voice none --voice-caption "落ち着いた低い男性の声" \
   --instructions "ゆっくり話す" --text "明日の東京は晴れです。" -o out.wav
+
+# OpenAI の音声合成 API として http://127.0.0.1:8080/v1 で待ち受ける
+irodori-cpu serve irodori-tts-v5-mf
 ```
 
-プログラムから使うときは `irodori-cpu worker` を起動します。やりとりの形式は [docs/worker.md](docs/worker.md) にあります。
+OpenAI のクライアントから使う方法は [docs/serve.md](docs/serve.md) にあります。speech.cpp の worker と同じ形式でやりとりするときは `irodori-cpu worker` を起動します([docs/worker.md](docs/worker.md))。
 
 スレッドは、既定では物理コアの数だけ使います。cgroup で CPU の使える量が制限されていれば、その量に合わせます。Muse のように制限が外から見えない環境では、`--threads` で減らすと速くなります。
 

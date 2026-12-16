@@ -21,7 +21,7 @@
 <p align="center">
   <a href="https://github.com/nyosegawa/irodori-cpu/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyosegawa/irodori-cpu/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://github.com/nyosegawa/irodori-cpu/releases/latest"><img src="https://img.shields.io/github/v/release/nyosegawa/irodori-cpu?style=flat-square" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Linux-x64%20%C2%B7%20CPU-lightgrey?style=flat-square" alt="Linux x64, CPU">
+  <img src="https://img.shields.io/badge/CPU-Linux%20x64%20%C2%B7%20arm64%20%C2%B7%20macOS-lightgrey?style=flat-square" alt="CPU on Linux x64 and arm64, and macOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
@@ -63,9 +63,12 @@ irodori-cpu say irodori-tts-v5-mf --voice me.voice.gguf --text "[笑い]明日�
 # Describe the voice and the way of speaking in words (v5-Small only)
 irodori-cpu say irodori-tts-v5 --voice none --voice-caption "落ち着いた低い男性の声" \
   --instructions "ゆっくり話す" --text "明日の東京は晴れです。" -o out.wav
+
+# Serve OpenAI's speech API at http://127.0.0.1:8080/v1
+irodori-cpu serve irodori-tts-v5-mf
 ```
 
-From a program, start `irodori-cpu worker`; [docs/worker.md](docs/worker.md) has its protocol.
+[docs/serve.md](docs/serve.md) shows how to use it from OpenAI's clients. To talk to it as to speech.cpp's worker, start `irodori-cpu worker` ([docs/worker.md](docs/worker.md)).
 
 By default it runs a thread for each physical core, and no more than a cgroup's CPU quota allows. Where the cap cannot be seen, as on Muse, fewer `--threads` run faster.
 
