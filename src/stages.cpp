@@ -4,9 +4,10 @@ namespace irodori {
 
 namespace {
 
-// The kernels count from the thread that calls them, before they spread over the threads.
-StageCounts * g_counts = nullptr;
-Stage g_stage = Stage::None;
+// The kernels count from the thread that calls them, before they spread over the threads; a thread of its own for
+// each synthesis that runs beside others (--parallel).
+thread_local StageCounts * g_counts = nullptr;
+thread_local Stage g_stage = Stage::None;
 
 }  // namespace
 

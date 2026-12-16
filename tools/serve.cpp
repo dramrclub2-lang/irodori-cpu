@@ -15,6 +15,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <condition_variable>
+#include <deque>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -22,8 +24,12 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "error.h"
@@ -33,6 +39,7 @@
 #include "speaking.h"
 #include "json.h"
 #include "options.h"
+#include "parallel.h"
 #include "synthesizer.h"
 #include "wav.h"
 
@@ -103,6 +110,12 @@ CommandLine parse(int argc, char ** argv) {
             o.low_memory = true;
         } else if (a == "--threads") {
             o.threads = std::stoi(value());
+        } else if (a == "--parallel" && std::string(argv[1]) != "say") {
+            const std::string v = value();
+            const auto result = std::from_chars(v.data(), v.data() + v.size(), o.parallel);
+            if (result.ec != std::errc{} || result.ptr != v.data() + v.size() || o.parallel < 1 || o.parallel > 256) {
+                throw std::runtime_error("--parallel takes an integer from 1 to 256");
+            }
         } else if (a == "--precision") {
             o.precision = parse_precisions(value());
         } else if (!server && a == "--text") {
@@ -150,7 +163,10 @@ std::string stages_json(const StageCounts & s) {
     return out + "}";
 }
 
+std::mutex g_say;
+
 void say(const std::string & line) {
+    std::lock_guard<std::mutex> lock(g_say);
     std::fwrite(line.data(), 1, line.size(), stdout);
     std::fputc('\n', stdout);
     std::fflush(stdout);
@@ -160,6 +176,100 @@ std::string error_line(const std::string & id, const std::string & code, const s
     return "{\"type\":\"error\"" + (id.empty() ? std::string() : ",\"id\":" + json_string(id)) + ",\"error\":{\"code\":\"" + code +
            "\",\"option\":" + (option.empty() ? std::string("null") : json_string(option)) + ",\"message\":" + json_string(message) + "}}";
 }
+
+/** A synthesis the worker has read and checked, for a lane to speak. */
+struct Job {
+    std::string id;
+    Request request;
+    const Voice * voice = nullptr;
+    bool voice_none = false;
+};
+
+/** Speaks `job` on `synth` and writes its chunks and its end, or its error. */
+void speak(Synthesizer & synth, const Job & job) {
+    try {
+        // The audio goes out as the codec decodes it, a second at most to a line.
+        size_t seq = 0, sent = 0;
+        const auto send = [&](const float * samples, int64_t n) {
+            for (int64_t at = 0; at < n; at += (int64_t) kChunkSamples) {
+                const size_t m = std::min(kChunkSamples, (size_t) (n - at));
+                const std::vector<int16_t> pcm = pcm16(samples + at, m);
+                say("{\"type\":\"chunk\",\"id\":" + json_string(job.id) + ",\"seq\":" + std::to_string(seq++) + ",\"pcm\":\"" +
+                    base64(reinterpret_cast<const uint8_t *>(pcm.data()), m * 2) + "\"}");
+                sent += m;
+            }
+        };
+        const Request & r = job.request;
+        const Spoken spoken = speak_text(synth, r, r.text, *job.voice, job.voice_none, Split::Refused, send);
+        const Synthesizer::Result & result = spoken.totals;
+        char times[160];
+        std::snprintf(times, sizeof times, ",\"frames\":%d,\"text_seconds\":%.3f,\"sampling_seconds\":%.3f,\"codec_seconds\":%.3f", result.frames,
+                      result.text_seconds, result.sampling_seconds, result.codec_seconds);
+        say("{\"type\":\"end\",\"id\":" + json_string(job.id) + ",\"seed\":" + std::to_string(r.seed) + ",\"samples\":" + std::to_string(sent) +
+            ",\"stop\":\"complete\"" + times + stages_json(result.stages) + "}");
+    } catch (const RequestError & e) {
+        say(error_line(job.id, e.code, e.option, e.what()));
+    } catch (const std::exception & e) {
+        say(error_line(job.id, "internal", "", e.what()));
+    }
+}
+
+/**
+ * The syntheses of --parallel N: N threads, each with a lane of the synthesizer and a group of the threads, take the
+ * jobs in the order they came and answer as each ends.
+ */
+class Lanes {
+public:
+    Lanes(Synthesizer & base, int lanes, int threads) {
+        for (int i = 0; i < lanes; i++) {
+            synths_.push_back(i == 0 ? nullptr : std::make_unique<Synthesizer>(base));
+            Synthesizer & synth = i == 0 ? base : *synths_.back();
+            groups_.push_back(std::make_unique<ThreadGroup>(threads));
+            threads_.emplace_back([this, &synth, group = groups_.back().get()] { run(synth, *group); });
+        }
+    }
+
+    ~Lanes() {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            closed_ = true;
+        }
+        ready_.notify_all();
+        for (std::thread & t : threads_) t.join();
+    }
+
+    void push(Job job) {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            jobs_.push_back(std::move(job));
+        }
+        ready_.notify_one();
+    }
+
+private:
+    void run(Synthesizer & synth, ThreadGroup & group) {
+        ThreadGroup::Use use(group);
+        for (;;) {
+            Job job;
+            {
+                std::unique_lock<std::mutex> lock(m_);
+                ready_.wait(lock, [&] { return closed_ || !jobs_.empty(); });
+                if (jobs_.empty()) return;
+                job = std::move(jobs_.front());
+                jobs_.pop_front();
+            }
+            speak(synth, job);
+        }
+    }
+
+    std::vector<std::unique_ptr<Synthesizer>> synths_;
+    std::vector<std::unique_ptr<ThreadGroup>> groups_;
+    std::vector<std::thread> threads_;
+    std::mutex m_;
+    std::condition_variable ready_;
+    std::deque<Job> jobs_;
+    bool closed_ = false;
+};
 
 int worker(const CommandLine & o, Synthesizer & synth, const Options & options, const Gguf & model) {
     const Values defaults = flag_values(o, options);
@@ -172,7 +282,10 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
     const std::string information = ",\"defaults\":" + values_json(defaults) + ",\"model\":{\"name\":" + json_string(model.str("general.name")) +
                                     ",\"sample_rate\":" + std::to_string(synth.sample_rate()) + ",\"voices\":[" + names + "],\"low_memory\":" +
                                     (synth.low_memory() ? "true" : "false") + ",\"precision\":" + json_string(precisions_name(o.precision)) +
-                                    ",\"options\":" + options.json() + "}";
+                                    ",\"parallel\":" + std::to_string(o.parallel) + ",\"options\":" + options.json() + "}";
+    // With --parallel 1 the reading thread speaks each request itself, as before there were lanes.
+    std::optional<Lanes> lanes;
+    if (o.parallel > 1) lanes.emplace(synth, o.parallel, lane_threads(o.parallel));
     say("{\"type\":\"ready\",\"protocol\":4" + information + "}");
     std::random_device device;
     for (std::string line; std::getline(std::cin, line);) {
@@ -212,25 +325,9 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
             const auto found = voices.find(std::get<std::string>(voice->second));
             if (found == voices.end()) throw RequestError("invalid_argument", "no voice named " + std::get<std::string>(voice->second) + " was added", "voice");
             const uint64_t drawn = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
-            const Request r = options.request(std::get<std::string>(*text), values, drawn);
-            // The audio goes out as the codec decodes it, a second at most to a line.
-            size_t seq = 0, sent = 0;
-            const auto send = [&](const float * samples, int64_t n) {
-                for (int64_t at = 0; at < n; at += (int64_t) kChunkSamples) {
-                    const size_t m = std::min(kChunkSamples, (size_t) (n - at));
-                    const std::vector<int16_t> pcm = pcm16(samples + at, m);
-                    say("{\"type\":\"chunk\",\"id\":" + json_string(id) + ",\"seq\":" + std::to_string(seq++) + ",\"pcm\":\"" +
-                        base64(reinterpret_cast<const uint8_t *>(pcm.data()), m * 2) + "\"}");
-                    sent += m;
-                }
-            };
-            const Spoken spoken = speak_text(synth, r, r.text, found->second, found->first == "none", Split::Refused, send);
-            const Synthesizer::Result & result = spoken.totals;
-            char times[160];
-            std::snprintf(times, sizeof times, ",\"frames\":%d,\"text_seconds\":%.3f,\"sampling_seconds\":%.3f,\"codec_seconds\":%.3f", result.frames,
-                          result.text_seconds, result.sampling_seconds, result.codec_seconds);
-            say("{\"type\":\"end\",\"id\":" + json_string(id) + ",\"seed\":" + std::to_string(r.seed) + ",\"samples\":" + std::to_string(sent) +
-                ",\"stop\":\"complete\"" + times + stages_json(result.stages) + "}");
+            Job job{id, options.request(std::get<std::string>(*text), values, drawn), &found->second, found->first == "none"};
+            if (lanes) lanes->push(std::move(job));
+            else speak(synth, job);
         } catch (const RequestError & e) {
             say(error_line(id, e.code, e.option, e.what()));
         } catch (const std::exception & e) {
@@ -323,9 +420,12 @@ int serve(int argc, char ** argv) {
         if (o.threads > 0) set_threads(o.threads);
         const char * why = nullptr;
         const Kernels kernels = select_kernels(o.precision, &why);
-        if (command != "options") std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
-                     threads_reason().c_str(),
-                     o.low_memory ? ", low-memory" : "");
+        const std::string lanes =
+            o.parallel > 1 ? ", " + std::to_string(o.parallel) + " syntheses at once on " + std::to_string(lane_threads(o.parallel)) + " threads each" : "";
+        if (command != "options") {
+            std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
+                         threads_reason().c_str(), lanes.c_str(), o.low_memory ? ", low-memory" : "");
+        }
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));
         if (command == "options") {

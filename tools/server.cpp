@@ -12,11 +12,13 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <vector>
 
 #include "error.h"
 #include "models.h"
+#include "parallel.h"
 #include "speaking.h"
 #include "speech-output.h"
 #include "unicode.h"
@@ -66,6 +68,10 @@ struct Model {
     Values defaults;
     std::string id;
     std::map<std::string, Voice> voices;
+    std::vector<std::unique_ptr<Synthesizer>> lanes;  // --parallel's others, sharing synth's weights
+
+    /** The synthesizer of slot `i` of the queue. */
+    Synthesizer & lane(int i) { return i == 0 ? synth : *lanes[(size_t) i - 1]; }
 
     Model(const std::string & argument, const CommandLine & o, const Kernels & kernels)
         : file(model_file(argument)), synth(file, kernels, o.precision, o.low_memory), options(file, synth),
@@ -74,6 +80,7 @@ struct Model {
         voices.emplace("none", Voice{});
         for (const auto & [name, path] : o.voices) voices.emplace(name, synth.load_voice(path));
         synth.release_speaker_encoder();
+        for (int i = 1; i < o.parallel; i++) lanes.push_back(std::make_unique<Synthesizer>(synth));
     }
 };
 
@@ -135,8 +142,14 @@ private:
 };
 
 // Take a place as soon as the body arrives, so parsing a long input cannot let a shorter one overtake it.
+/**
+ * The syntheses waiting and running, in the order they came: the first `slots` run at once, each in a slot of its own
+ * (--parallel), and the others wait.
+ */
 class SynthesisQueue {
 public:
+    explicit SynthesisQueue(int slots) : busy_((size_t) slots, false) {}
+
     class Turn {
     public:
         Turn(SynthesisQueue & queue, http::Reply & client) : queue_(queue), client_(client) {
@@ -150,29 +163,40 @@ public:
             std::lock_guard<std::mutex> lock(queue_.mutex_);
             auto & turns = queue_.turns_;
             turns.erase(std::find(turns.begin(), turns.end(), this));
+            if (slot_ >= 0) queue_.busy_[(size_t) slot_] = false;
             queue_.changed_.notify_all();
         }
 
+        /** Waits until the turn is among the first `slots` and takes a free slot; false if the client went away. */
         bool wait() {
             std::unique_lock<std::mutex> lock(queue_.mutex_);
-            while (queue_.turns_.front() != this) {
+            const auto & turns = queue_.turns_;
+            while ((size_t) (std::find(turns.begin(), turns.end(), this) - turns.begin()) >= queue_.busy_.size()) {
                 if (client_.disconnected()) {
                     client_.close = true;
                     return false;
                 }
                 queue_.changed_.wait_for(lock, std::chrono::milliseconds(200));
             }
+            // The turns before this one hold the other slots, so one is free.
+            slot_ = (int) (std::find(queue_.busy_.begin(), queue_.busy_.end(), false) - queue_.busy_.begin());
+            queue_.busy_[(size_t) slot_] = true;
             return true;
         }
+
+        int slot() const { return slot_; }
+
     private:
         SynthesisQueue & queue_;
         http::Reply & client_;
+        int slot_ = -1;
     };
 
 private:
     std::mutex mutex_;
     std::condition_variable changed_;
     std::deque<Turn *> turns_;
+    std::vector<bool> busy_;
 };
 
 std::string take(Values & fields, const std::string & key, const std::string & fallback) {
@@ -182,7 +206,8 @@ std::string take(Values & fields, const std::string & key, const std::string & f
     throw RequestError("invalid_argument", key + " takes a string", key);
 }
 
-void speech(const std::string & body, http::Reply & reply, const Models & models, SynthesisQueue & queue) {
+void speech(const std::string & body, http::Reply & reply, const Models & models, SynthesisQueue & queue,
+            const std::vector<std::unique_ptr<ThreadGroup>> & groups) {
     SynthesisQueue::Turn turn(queue, reply);
     auto fields = parse_speech_object(body);
     Model & model = models.get(take(fields, "model", models.first()));
@@ -216,6 +241,9 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
     auto request = model.options.request(input, values, seed);
     SpeechOutput output(reply, format, rate, stream == "sse", request.seed);
     if (!turn.wait()) return;
+    // With --parallel each slot runs on its own group of threads; alone, on the process's.
+    std::optional<ThreadGroup::Use> use;
+    if (!groups.empty()) use.emplace(*groups[(size_t) turn.slot()]);
     std::atomic<bool> stop{false};
     std::exception_ptr failure;
     request.cancelled = [&] {
@@ -233,7 +261,7 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
         }
     };
     try {
-        speak_text(model.synth, request, input, found->second, found->first == "none", Split::Sentences, send);
+        speak_text(model.lane(turn.slot()), request, input, found->second, found->first == "none", Split::Sentences, send);
     } catch (const RequestError & e) {
         if (e.option == "text") throw RequestError(e.code, e.what(), "input");
         throw;
@@ -252,7 +280,9 @@ int run_server(CommandLine & o, const Kernels & kernels) {
     o.http.key = api_key(o.key_file);
     register_voices(o);
     const Models models(o, kernels);
-    SynthesisQueue queue;
+    SynthesisQueue queue(o.parallel);
+    std::vector<std::unique_ptr<ThreadGroup>> groups;
+    for (int i = 0; o.parallel > 1 && i < o.parallel; i++) groups.push_back(std::make_unique<ThreadGroup>(lane_threads(o.parallel)));
     http::listen(o.http, [&](const http::Request & r, http::Reply & reply) {
         const std::string prefix = "/v1/models/";
         if (r.path == "/v1/audio/speech") {
@@ -260,7 +290,7 @@ int run_server(CommandLine & o, const Kernels & kernels) {
                 reply.headers += "Allow: POST, OPTIONS\r\n";
                 throw http::Error{405, "Use POST for speech"};
             }
-            speech(r.body, reply, models, queue);
+            speech(r.body, reply, models, queue, groups);
         } else if (r.path == "/health" || r.path == "/v1/models" || r.path.rfind(prefix, 0) == 0) {
             if (r.method != "GET") {
                 reply.headers += "Allow: GET, OPTIONS\r\n";

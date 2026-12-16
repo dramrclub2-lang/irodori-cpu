@@ -162,11 +162,9 @@ const Linears & TextEncoder::linears(Condition c) const {
     // The captions' backbone and projectors are packed when a request first has a caption; each weight releases its
     // own file pages as it is packed. Packed at load, the worker peaked at 4.10 GiB on v5-Small-MF; packed so, 3.19
     // GiB, and 3.22 GiB on v5-Small with captions (2026-12-11).
-    if (!captions_) {
-        captions_ = std::make_unique<Linears>(m_, k_, Linears::Use::Once);
-        add(*captions_, Condition::Caption);
-    }
-    return *captions_;
+    std::lock_guard<std::mutex> lock(captions_->packing);
+    if (!captions_->linears) add(captions_->linears.emplace(m_, k_, Linears::Use::Once), Condition::Caption);
+    return *captions_->linears;
 }
 
 const char * TextEncoder::projector(Condition c) {

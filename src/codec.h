@@ -15,6 +15,7 @@ namespace irodori {
 class Codec {
 public:
     Codec(const Gguf & model, const Kernels & kernels);
+    Codec(const Codec & other);
 
     /** Called with each stage's output, [T, C] time-major, for checks. */
     using Stage = std::function<void(const std::string & name, const float * x, int64_t t, int64_t c)>;
@@ -60,8 +61,13 @@ private:
     std::vector<int64_t> rates_;
     size_t split_block_ = 0;
     std::vector<int64_t> halo_in_;  // halo needed in input frames of each block (and conv_out at rates_.size())
-    std::map<std::string, Conv> convs_;
-    std::map<std::string, SnakeParams> snakes_;
+    // A copy shares the packed weights and keeps buffers of its own, so that copies decode beside each other
+    // (--parallel).
+    struct Weights {
+        std::map<std::string, Conv> convs;
+        std::map<std::string, SnakeParams> snakes;
+    };
+    std::shared_ptr<Weights> weights_ = std::make_shared<Weights>();
     mutable Pages<float> buffers_[2];  // decode's, [kept_] each
     mutable int64_t kept_ = 0;
 };

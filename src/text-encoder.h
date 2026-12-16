@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -59,7 +61,12 @@ private:
     Tokenizer tokenizer_;
     bool streaming_ = false;
     Linears linears_;                           // the text's (empty in streaming mode)
-    mutable std::unique_ptr<Linears> captions_;  // the captions', on first use
+    // The captions', on first use; a copy shares them with the encoder it was copied from (--parallel).
+    struct Captions {
+        std::mutex packing;
+        std::optional<Linears> linears;
+    };
+    std::shared_ptr<Captions> captions_ = std::make_shared<Captions>();
     int64_t hidden_, heads_, layers_, dim_, max_tokens_, window_;
     float eps_, norm_eps_, theta_global_, theta_local_;
     std::vector<int64_t> global_;

@@ -68,6 +68,14 @@ public:
     /** `kernels` the set, run f32 by the encoders and the duration predictor; the DiT and the codec at `p`. */
     Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory = false);
 
+    /**
+     * A synthesizer that multiplies `base`'s packed weights and keeps its own buffers, caches and speaker encoder, so
+     * that it synthesizes beside `base` and its other lanes, each on a thread of its own (--parallel). `base` must
+     * outlive it; with low memory each builds its stages as it runs them, as `base` does.
+     */
+    Synthesizer(const Synthesizer & base);
+    Synthesizer & operator=(const Synthesizer &) = delete;
+
     /** The voice of a voice file as `speech voice` writes it: a reference's latent, or a speaker condition itself. */
     Voice load_voice(const std::string & path) const;
     Voice voice_from_latent(const std::vector<float> & latent) const;

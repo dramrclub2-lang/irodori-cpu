@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 
@@ -272,6 +273,34 @@ def disconnect(port):
     print("Health and models during synthesis, FIFO, cancellation while sampling and mid-stream passed")
 
 
+def parallel(port):
+    """With --parallel 2 a short request sent after a long one ends first, and each gives the audio it gives alone."""
+    long = {**BASE, "input": "今日は朝から雨が降っていましたが、昼過ぎには晴れて、夕方には空がきれいな赤に染まりました。",
+            "response_format": "pcm", "seed": 5}
+    short = {**BASE, "input": "はい。", "response_format": "pcm", "seed": 6}
+    alone = {}
+    for name, body in (("long", long), ("short", short)):
+        with contextlib.closing(connect(port)) as conn:
+            alone[name] = success(request(conn, body=body), "audio/pcm")
+    together, ended = {}, []
+
+    def speak(name, body):
+        with contextlib.closing(connect(port)) as conn:
+            together[name] = success(request(conn, body=body), "audio/pcm")
+        ended.append(name)
+
+    first = threading.Thread(target=speak, args=("long", long))
+    first.start()
+    time.sleep(0.2)
+    second = threading.Thread(target=speak, args=("short", short))
+    second.start()
+    first.join()
+    second.join()
+    assert together == alone, "a request gave other audio beside another"
+    assert ended == ["short", "long"], f"the short request did not end first: {ended}"
+    print("--parallel 2: a short request ended before a long one sent first, each with the audio it gives alone")
+
+
 def main():
     binary = sys.argv[1]
     mf, rf = sys.argv[2:] or (MF, RF)
@@ -290,6 +319,9 @@ def main():
             controls(port)
             audio(port, ref.read_bytes())
             disconnect(port)
+        with server([binary, "serve", mf, "--threads", "4", "--steps", "1", "--parallel", "2", "--port", "0",
+                     "--api-key-file", key], env) as port:
+            parallel(port)
         env["IRODORI_CPU_API_KEY"] = KEY
         with server([binary, "serve", mf, "--port", "0", "--low-memory", "--voices-dir", root], env) as port:
             with contextlib.closing(connect(port)) as conn:

@@ -23,6 +23,11 @@ thread_local int64_t t_chunk_cap = 0;
 
 }  // namespace
 
+Codec::Codec(const Codec & other)
+    : m_(other.m_), k_(other.k_), latent_dim_(other.latent_dim_), hop_(other.hop_), sample_rate_(other.sample_rate_),
+      reach_(other.reach_), rates_(other.rates_), split_block_(other.split_block_), halo_in_(other.halo_in_),
+      weights_(other.weights_) {}
+
 Codec::Codec(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels) {
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
@@ -85,13 +90,13 @@ void Codec::add_snake(const std::string & name) {
     const Tensor & alpha = m_.tensor(name + ".alpha");
     const Tensor & inv = m_.tensor(name + ".inv_alpha");
     const float * a = alpha.f32(), * ia = inv.f32();
-    snakes_.emplace(name, SnakeParams{{a, a + alpha.elements()}, {ia, ia + inv.elements()}});
+    weights_->snakes.emplace(name, SnakeParams{{a, a + alpha.elements()}, {ia, ia + inv.elements()}});
 }
 
 void Codec::add_conv(const std::string & name, bool residual) {
     const Tensor & w = m_.tensor(name + ".weight");
     if (w.ne.size() != 3) throw std::runtime_error(name + ".weight is not [in, out, k]");
-    Conv & c = convs_[name];
+    Conv & c = weights_->convs[name];
     c.in = w.ne[0];
     c.out = w.ne[1];
     c.k = w.ne[2];
@@ -135,13 +140,13 @@ double Codec::conv1_macs(const Conv & c, int64_t t, int64_t dilation) const {
 }
 
 const Codec::Conv & Codec::conv(const std::string & name) const {
-    const auto it = convs_.find(name);
-    if (it == convs_.end()) throw std::logic_error(name + " was not loaded");
+    const auto it = weights_->convs.find(name);
+    if (it == weights_->convs.end()) throw std::logic_error(name + " was not loaded");
     return it->second;
 }
 
 Snake Codec::snake(const std::string & name) const {
-    const SnakeParams & s = snakes_.at(name);
+    const SnakeParams & s = weights_->snakes.at(name);
     return {s.alpha.data(), s.inv_alpha.data()};
 }
 

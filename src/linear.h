@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -15,14 +16,15 @@ class Linears {
 public:
     enum class Use { Once, EachStep };
 
-    Linears(const Gguf & model, const Kernels & kernels, Use use) : m_(model), k_(kernels), use_(use) {}
+    Linears(const Gguf & model, const Kernels & kernels, Use use)
+        : m_(model), k_(kernels), use_(use), packed_(std::make_shared<Shared>()) {}
 
     /** The layer whose weight, ne = [in, out], is the tensor `weight`, with the tensor `bias` or none. */
     void add(const std::string & weight, const std::string & bias = "");
 
     /** Copies an F32 norm vector out of the file while packing adjacent layers so later requests never re-fault it. */
     void add_norm(const std::string & name);
-    const std::vector<float> & norm(const std::string & name) const { return norms_.at(name); }
+    const std::vector<float> & norm(const std::string & name) const { return packed_->norms.at(name); }
 
     /** y[rows, out] = x[rows, in] W^T + bias, for the layer added by its weight's name. */
     std::vector<float> apply(const std::string & weight, const std::vector<float> & x, int64_t rows) const;
@@ -45,11 +47,17 @@ private:
     };
     const Layer & get(const std::string & weight) const;
 
+    // A copy shares the layers, which nothing changes once they are added: the syntheses that run beside each other
+    // (--parallel) multiply the same packed weights.
+    struct Shared {
+        std::map<std::string, Layer> layers;
+        std::map<std::string, std::vector<float>> norms;
+    };
+
     const Gguf & m_;
     const Kernels & k_;
     Use use_;
-    std::map<std::string, Layer> layers_;
-    std::map<std::string, std::vector<float>> norms_;
+    std::shared_ptr<Shared> packed_;
 };
 
 std::vector<float> to_f32(const Tensor & t);

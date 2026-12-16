@@ -102,6 +102,15 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
     }
 }
 
+Synthesizer::Synthesizer(const Synthesizer & base)
+    : m_(base.m_), k_(base.k_), dit_k_(base.dit_k_), codec_k_(base.codec_k_), low_memory_(base.low_memory_), text_(base.text_),
+      duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), sampler_config_(base.sampler_config_),
+      length_limits_(base.length_limits_), sample_rate_(base.sample_rate_), codec_hop_(base.codec_hop_), tail_(base.tail_),
+      caption_prefix_(base.caption_prefix_), style_prefix_(base.style_prefix_), caption_max_tokens_(base.caption_max_tokens_),
+      style_max_tokens_(base.style_max_tokens_), speaker_dim_(base.speaker_dim_), latent_dim_(base.latent_dim_), tags_(base.tags_) {
+    if (dit_) sampler_.emplace(*dit_, m_);
+}
+
 void Synthesizer::release_speaker_encoder() {
     speaker_.reset();
     if (low_memory_) {

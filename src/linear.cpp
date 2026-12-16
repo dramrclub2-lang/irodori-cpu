@@ -24,7 +24,7 @@ std::vector<float> to_f32(const Tensor & t) {
 void Linears::add(const std::string & weight, const std::string & bias) {
     const Tensor & w = m_.tensor(weight);
     if (w.ne.size() != 2) throw std::runtime_error(weight + " is not [in, out]");
-    Layer & l = layers_[weight];
+    Layer & l = packed_->layers[weight];
     l.in = w.ne[0];
     l.out = w.ne[1];
     l.bias = bias.empty() ? std::vector<float>((size_t) l.out, 0.0f) : to_f32(m_.tensor(bias));
@@ -38,12 +38,12 @@ void Linears::add(const std::string & weight, const std::string & bias) {
 void Linears::add_norm(const std::string & name) {
     const Tensor & t = m_.tensor(name);
     const float * p = t.f32();
-    norms_.emplace(name, std::vector<float>(p, p + t.elements()));
+    packed_->norms.emplace(name, std::vector<float>(p, p + t.elements()));
 }
 
 const Linears::Layer & Linears::get(const std::string & weight) const {
-    const auto it = layers_.find(weight);
-    if (it == layers_.end()) throw std::logic_error(weight + " was not loaded");
+    const auto it = packed_->layers.find(weight);
+    if (it == packed_->layers.end()) throw std::logic_error(weight + " was not loaded");
     return it->second;
 }
 
