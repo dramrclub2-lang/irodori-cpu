@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
 
 // The pitch pre-filter takes part of the previous pitch period out of a frame. The decoder's post-filter puts it back
 // and shapes the coding noise after the harmonics.
@@ -69,22 +68,42 @@ Found search(const float * x, const Pitch & last) {
     const auto gain = [&](float product, float e) { return product / std::sqrt(1e-9f + own * e); };
 
     constexpr int shortest = 3 * min_period / 2;
-    std::array<float, half_max + 1> product;
+    // Locate the strongest periods at 12 kHz, then refine each within two lags at 24 kHz.
+    std::array<float, (half_max + half_frame) / 2> coarse;
+    for (size_t i = 0; i < coarse.size(); ++i) coarse[i] = y[2 * i] + y[2 * i + 1];
+    const float * center = coarse.data() + half_max / 2;
+    struct Peak { float score = 0; int lag = 0; };
+    std::array<Peak, 6> peaks{};
+    for (int t = shortest / 2; t < half_max / 2; ++t) {
+        const float p = dot(center, center - t, half_frame / 2);
+        if (p <= 0) continue;
+        const float score = p * p / (1e-9f + energy[2 * t]);
+        if (score <= peaks.back().score) continue;
+        int at = int(peaks.size()) - 1;
+        while (at && peaks[at - 1].score < score) {
+            peaks[at] = peaks[at - 1];
+            --at;
+        }
+        peaks[at] = {score, 2 * t};
+    }
     int best = 0;
-    float highest = 0;
-    for (int t = shortest; t < half_max; ++t) {
-        product[t] = dot(now, now - t, half_frame);
-        const float score = product[t] > 0 ? product[t] * product[t] / (1e-9f + energy[t]) : 0;
-        if (score > highest) {
-            highest = score;
-            best = t;
+    float highest = 0, chosen = 0;
+    for (const Peak & peak : peaks) {
+        for (int t = std::max(shortest, peak.lag - 2); t <= std::min(half_max - 1, peak.lag + 2); ++t) {
+            const float p = dot(now, now - t, half_frame);
+            const float score = p > 0 ? p * p / (1e-9f + energy[t]) : 0;
+            if (score > highest || (score == highest && t < best)) {
+                highest = score;
+                best = t;
+                chosen = p;
+            }
         }
     }
     if (!best) return {min_period, 0};
 
     int period = best;
-    const float first = gain(product[best], energy[best]);
-    float g = first, chosen = product[best], chosen_energy = energy[best];
+    const float first = gain(chosen, energy[best]);
+    float g = first, chosen_energy = energy[best];
     constexpr int check[] = {0, 0, 3, 2, 3, 2, 5, 2, 3, 2, 3, 2, 5, 2, 3, 2};
     for (int k = 2; k <= 15; ++k) {
         const int t = (2 * best + k) / (2 * k);
@@ -140,13 +159,17 @@ Pitch Prefilter::run(float * x, bool enabled) {
         const float * h = s + i - p.period;
         return 0.09375f * p.gain * (taps[0] * h[0] + taps[1] * (h[1] + h[-1]) + taps[2] * (h[2] + h[-2]));
     };
-    for (int i = 0; i < frame; ++i) {
-        float fade = 1;
-        if (i < overlap) {
+    static const auto fades = [] {
+        std::array<float, overlap> f;
+        for (int i = 0; i < overlap; ++i) {
             const double sine = std::sin(3.141592653589793 * (i + 0.5) / (2 * overlap));
             const double window = std::sin(3.141592653589793 / 2 * sine * sine);
-            fade = float(window * window);
+            f[i] = float(window * window);
         }
+        return f;
+    }();
+    for (int i = 0; i < frame; ++i) {
+        const float fade = i < overlap ? fades[i] : 1;
         float out = s[i];
         if (next.gain) out -= fade * past(next, i);
         if (last_.gain && fade < 1) out -= (1 - fade) * past(last_, i);
