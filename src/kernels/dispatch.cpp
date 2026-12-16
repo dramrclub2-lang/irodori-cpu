@@ -318,7 +318,7 @@ Kernels select_kernels(const Precisions & p, const char ** why) {
     static std::string message;
     const KernelSet * chosen = nullptr;
     std::string note;
-    if (const char * forced = std::getenv("IRODORI_KERNELS")) {
+    if (const char * forced = std::getenv("IRODORI_KERNELS"); forced && *forced) {
         std::string names;
         for (const KernelSet & s : kernel_sets()) {
             names += names.empty() ? s.name : std::string(", ") + s.name;
@@ -361,7 +361,7 @@ Kernels kernels_at(const Kernels & set, Precision products, Precision attention)
 
 Precisions precisions_from_env() {
     const char * precision = std::getenv("IRODORI_PRECISION");
-    return precision ? parse_precisions(precision) : Precisions{};
+    return precision && *precision ? parse_precisions(precision) : Precisions{};
 }
 
 Kernels kernels_from_env(const char ** why) {
