@@ -88,12 +88,13 @@ endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     # The neon set runs on ARMv8.0, so that its files, which the sets above it share, reach any CPU of the architecture.
     # No contraction: GCC fuses a mul and an add of two intrinsics by default, and the DFTs must round as the plain ones.
-    set(NEON_SOURCES src/kernels/neon.cpp src/kernels/neon-attention.cpp src/kernels/neon-codec.cpp src/kernels/neon-pack.cpp src/kernels/neon-products.cpp src/kernels/neon-spectral.cpp src/kernels/neon-tiles.cpp src/kernels/dotprod.cpp)
+    set(NEON_SOURCES src/kernels/neon.cpp src/kernels/neon-attention.cpp src/kernels/neon-codec.cpp src/kernels/neon-pack.cpp src/kernels/neon-products.cpp src/kernels/neon-spectral.cpp src/kernels/neon-tiles.cpp src/kernels/dotprod.cpp src/kernels/i8mm.cpp)
     target_sources(irodori PRIVATE ${NEON_SOURCES})
     set_source_files_properties(${NEON_SOURCES} PROPERTIES COMPILE_OPTIONS "-march=armv8-a;-ffp-contract=off")
     # A set's tiles, which alone hold its instructions and include nothing but neon-block.h.
-    target_sources(irodori PRIVATE src/kernels/dotprod-tiles.cpp)
+    target_sources(irodori PRIVATE src/kernels/dotprod-tiles.cpp src/kernels/i8mm-tiles.cpp)
     set_source_files_properties(src/kernels/dotprod-tiles.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod;-ffp-contract=off")
+    set_source_files_properties(src/kernels/i8mm-tiles.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm+bf16;-ffp-contract=off")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set_source_files_properties(src/kernels/plain.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
     endif()

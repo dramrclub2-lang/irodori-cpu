@@ -42,6 +42,7 @@ const Kernels & avx512_vnni_kernels();
 #if defined(__aarch64__)
 const Kernels & neon_kernels();
 const Kernels & dotprod_kernels();
+const Kernels & i8mm_kernels();
 #endif
 
 const char * precision_name(Precision p) {
@@ -199,6 +200,15 @@ bool arm_has([[maybe_unused]] const char * name, [[maybe_unused]] bool second, [
 
 bool has_dotprod() { return arm_has("FEAT_DotProd", false, 20); }
 
+Fit i8mm_fit(const Precisions &, std::string & note) {
+    if (!has_dotprod() || !arm_has("FEAT_I8MM", true, 13) || !arm_has("FEAT_BF16", true, 14)) {
+        note = "the CPU lacks the int8 matrix product or BF16";
+        return Fit::LacksSet;
+    }
+    note = "the CPU has Advanced SIMD with the int8 matrix product and BF16";
+    return Fit::Runs;
+}
+
 Fit dotprod_fit(const Precisions & p, std::string & note) {
     if (!has_dotprod()) {
         note = "the CPU lacks the dot product instructions";
@@ -227,6 +237,7 @@ const std::vector<KernelSet> & kernel_sets() {
         {"avx512-skx", avx512_skx_fit, avx512_skx_kernels},
 #endif
 #if defined(__aarch64__)
+        {"i8mm", i8mm_fit, i8mm_kernels},
         {"dotprod", dotprod_fit, dotprod_kernels},
         {"neon", neon_fit, neon_kernels},
 #endif

@@ -39,17 +39,17 @@ inline void store_cols(float * y, const float32x4_t * v, int64_t cols) {
     std::memcpy(y, t, (size_t) cols * sizeof(float));
 }
 
-/** The 16 channels' weights of input i in float32. */
-template <Weight W> inline void weights(const void * panel, int64_t i, float32x4_t * w) {
-    if constexpr (W == Weight::F32) {
-        const float * p = static_cast<const float *>(panel) + i * kCols;
-        UNROLL for (int c = 0; c < 4; c++) w[c] = vld1q_f32(p + 4 * c);
-    } else {
-        const uint16_t * p = static_cast<const uint16_t *>(panel) + i * kCols;
-        UNROLL for (int c = 0; c < 4; c++) {
-            const uint16x4_t h = vld1_u16(p + 4 * c);
-            w[c] = W == Weight::F16 ? vcvt_f32_f16(vreinterpret_f16_u16(h)) : vreinterpretq_f32_u32(vshll_n_u16(h, 16));
+/** Input i of every row, lane L of its register, times the 16 channels' weights. */
+template <Weight W, int L, int R> inline void step(const void * panel, int64_t i, const float32x4_t (&x)[R], float32x4_t (&acc)[R][4]) {
+    UNROLL for (int c = 0; c < 4; c++) {
+        float32x4_t w;
+        if constexpr (W == Weight::F32) {
+            w = vld1q_f32(static_cast<const float *>(panel) + i * kCols + 4 * c);
+        } else {
+            const uint16x4_t h = vld1_u16(static_cast<const uint16_t *>(panel) + i * kCols + 4 * c);
+            w = W == Weight::F16 ? vcvt_f32_f16(vreinterpret_f16_u16(h)) : vreinterpretq_f32_u32(vshll_n_u16(h, 16));
         }
+        UNROLL for (int r = 0; r < R; r++) acc[r][c] = vfmaq_laneq_f32(acc[r][c], w, x[r], L);
     }
 }
 
@@ -83,13 +83,21 @@ template <Weight W, int R> void tile(const Block & b, int64_t r0, int64_t t) {
             }
         } else {
             const void * panel = static_cast<const uint8_t *>(b.w[j]) + t * b.in * kCols * (W == Weight::F32 ? 4 : 2);
-            for (int64_t i = 0; i < b.in; i++) {
-                float32x4_t w[4];
-                weights<W>(panel, i, w);
-                UNROLL for (int r = 0; r < R; r++) {
-                    const float32x4_t v = vld1q_dup_f32(x[r] + i);
-                    UNROLL for (int c = 0; c < 4; c++) acc[r][c] = vfmaq_f32(acc[r][c], w[c], v);
-                }
+            int64_t i = 0;
+            // Four inputs of a row stay in one register and are taken by element, as ld1r takes a product's place on
+            // Apple's cores.
+            for (; i + 4 <= b.in; i += 4) {
+                float32x4_t v[R];
+                UNROLL for (int r = 0; r < R; r++) v[r] = vld1q_f32(x[r] + i);
+                step<W, 0>(panel, i, v, acc);
+                step<W, 1>(panel, i + 1, v, acc);
+                step<W, 2>(panel, i + 2, v, acc);
+                step<W, 3>(panel, i + 3, v, acc);
+            }
+            for (; i < b.in; i++) {
+                float32x4_t v[R];
+                UNROLL for (int r = 0; r < R; r++) v[r] = vld1q_dup_f32(x[r] + i);
+                step<W, 0>(panel, i, v, acc);
             }
         }
     }
