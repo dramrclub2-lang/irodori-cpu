@@ -131,10 +131,15 @@ Muse. Earlier versions of the model are not read.
 - `serve` (ROADMAP.md 8): `tools/server.*` the OpenAI speech API on `tools/http.*`, its own HTTP/1.1 on POSIX
   sockets, and `tools/speech-output.*` the answer in each `response_format`; `src/sentences.*` splits a text into the
   sentences synthesized one by one; `src/audio/` the encoders written here: PCM at 24 kHz through a half-band FIR,
-  FLAC, Opus in CELT mode in Ogg (`opus-*.cpp`: the range coder, the MDCT, the band energies, the allocation as
-  the decoder computes it, PVQ), MPEG-1 Layer III at a constant bitrate (`mp3-*.cpp`: the hybrid filterbank, a
-  psychoacoustic model, the quantization loops, the Huffman tables and the bit reservoir) and AAC-LC in ADTS
-  (`aac-*.cpp`: the MDCT with window switching, TNS, the quantizer and the sections), on `fft.*` and `bitwriter.h`.
+  FLAC, Opus in Ogg, CELT alone from 56 kbps and SILK for the first 8 kHz with CELT above it below that
+  (`opus-*.cpp`: the range coder, the MDCT, the band energies, the allocation as the decoder computes it, PVQ,
+  CELT's pitch filter and the analysis that chooses its spreading, boosts and tilt in `opus-analysis.cpp`,
+  `opus-pitch.cpp` and `opus-celt.cpp`; `opus-silk*.cpp` SILK's pitch, LPC and LSF analysis, the noise-shaping
+  quantizer and its tables), MPEG-1 Layer III at a constant bitrate (`mp3-*.cpp`: the hybrid filterbank, the noise
+  each band allows from the granule's MDCT envelope and its attacks, the quantization loops, the Huffman tables and
+  the bit reservoir) and AAC-LC in ADTS (`aac-*.cpp`: the MDCT with window switching, TNS, the quantization shaped
+  from each band's MDCT energy, noise substitution for weak high bands, and the sections), on `fft.*` and
+  `bitwriter.h`.
 - `install.sh`: speech.cpp's installer for this program: a release from github.com into
   `~/.local/share/irodori-cpu/<version>/`, linked from `~/.local/bin`, its signature checked with ssh-keygen where the
   system has it, against `release_keys`, the lines of `tools/release-keys.pub`.
@@ -160,8 +165,8 @@ Muse. Earlier versions of the model are not read.
   SHA-512 digests, SSH signatures of throwaway keys and fake releases. `serve-check.py` sends serve valid and broken
   requests, `worker-check.py` sends the worker a continuation's chunks among other requests and broken ones, and checks its
   `--parallel`, `parallel-check` the thread groups,
-  `stream-check.py` (on `stream-encode`) checks FLAC lossless and the 24 kHz PCM, `opus-check` decodes Opus with ffmpeg
-  and measures its SNR, `audio-check` does so for MP3 and AAC (with lame and Apple's decoder where present), and
+  `stream-check.py` (on `stream-encode`) checks FLAC lossless and the 24 kHz PCM, `opus-check` decodes Opus with
+  ffmpeg's own decoder and with libopus where ffmpeg has it, and measures its SNR, `audio-check` does so for MP3 and AAC (with lame and Apple's decoder where present), and
   `sentences-check` the sentence boundaries. `say-snr.py` says one sentence with each kernel set and gives its SNR
   against the plain kernels'. `isa-audit.py`, which CI runs on both Linux builds, fails a build in which a function the
   other code shares uses a kernel set's instructions.
@@ -1358,6 +1363,30 @@ and 131.4. Without PNS ViSQOL fell from 4.618 to 4.392 at 64 kbps; PNS above 8 k
 took one sentence's SNR to 18.1 dB, and was not kept. One thread of the M5 encoded 660 to 760 times real time where it
 encoded 20 to 60; serve-check passed, the output was the same for any size of the pieces, and ffmpeg and AudioToolbox
 decoded 120 cases (silence, one sample, an impulse at the end) without a warning. The user listens before a release.
+
+The Opus encoder then followed (Fable's branch, 193e439 and 9e86eb2). CELT now uses what its decoder already had and
+the encoder left off: the pitch pre-filter, spreading, band boosts and the tilt chosen from an analysis of each frame,
+and packets of a variable size around the rate asked, the Ogg pages included in it. Under 56 kbps SILK codes the first
+8 kHz (its own pitch, LPC and LSF analysis and a noise-shaping quantizer) and CELT the bands above it, as libopus does
+for speech at those rates. A page takes 1, 2, 4, 8, 16 and then 25 packets, so the first 20 ms leave at once and the
+pages' headers cost less, but up to 0.5 s of audio waits in the encoder where 80 ms did. The means over the corpus,
+ViSQOL / PESQ-WB and the kbps spent, the same in Fable's run and mine:
+
+| Asked | Ours | libopus VBR | libopus CBR |
+|---|---|---|---|
+| 24 kbps | 4.447 / 4.421 (24.6) | 4.427 / 4.284 (24.2) | 4.418 / 4.082 (24.8) |
+| 32 kbps | 4.512 / 4.542 (32.4) | 4.443 / 4.431 (31.9) | 4.446 / 4.355 (32.8) |
+| 48 kbps | 4.535 / 4.600 (48.3) | 4.526 / 4.538 (47.3) | 4.511 / 4.521 (48.9) |
+| 64 kbps | 4.621 / 4.551 (64.7) | 4.633 / 4.453 (70.9) | 4.592 / 4.357 (64.9) |
+
+opus-check decodes every stream with ffmpeg's decoder and with libopus, both without a warning on the M5 and on the
+development machine (GCC 11). Its SNR fell, as the encoder now spends its bits where they are heard (s03 at 64 kbps
+35.65 to 28.10 dB), and its bounds were set about 3 dB under the new minima. The speed fell where SILK runs: one thread
+of the development machine (2026-12-16, booted 06:59 UTC) encoded the 96.1 s in 1.48, 1.50, 1.53 and 0.39 s at 24, 32,
+48 and 64 kbps (65, 64, 63 and 246 times real time), where the old encoder ran at 300 to 370 times on the M5. ffmpeg's
+libopus there encoded 27.9 s of it in about 0.31 s at 24 and 32 kbps and 0.10 s at 64 (about 90 and 280 times, its
+reading of the WAV included). perf put SILK's quantizer, pitch search, envelope and LSF search at about two thirds of
+the time at 32 kbps.
 
 ### Open questions
 

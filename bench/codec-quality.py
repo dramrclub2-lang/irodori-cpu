@@ -6,8 +6,9 @@ ViSQOL v3 in audio mode (48 kHz, MOS-LQO from 1 to 5) where a ViSQOL binary is g
     python3 bench/codec-quality.py CORPUS_DIR --codec opus --kbps 32,64 [--ours build/stream-encode]
         [--visqol PATH] [--keep DIR] [--json OUT.json]
 
-CORPUS_DIR holds 48 kHz mono WAV files. The other encoders are ffmpeg's: for opus libopus (VBR, and CBR as ours is),
+CORPUS_DIR holds 48 kHz mono WAV files. The other encoders are ffmpeg's: for opus libopus (VBR as ours is, and CBR),
 for mp3 libmp3lame at a constant bitrate, for aac Apple's AudioToolbox (aac_at) where present and ffmpeg's own aac.
+Compare at the rate actually spent, which is printed: libopus's VBR spent 70.9 kbps on this speech when asked for 64.
 """
 import argparse
 import array
