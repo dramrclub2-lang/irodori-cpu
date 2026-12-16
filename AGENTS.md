@@ -538,6 +538,11 @@ The CER is of seeds 1 and 2 (40 takes), where one error moves it by 0.08 points.
 where 0.1.6 gave 1.33%; over 160 takes the DFT conv1 made 81 errors where the direct one made 83 (The codec's conv1
 through DFTs, below), and over seeds 1 to 14 this build gave 1.92% (The parts of `--precision`, below).
 
+The draft release of v0.1.8 (CI's archive of 7525810, the code of a47a094) against 0.1.7's release on the same machine,
+`bench/release-runs.py` pinned to two cores (`taskset -c 0,1`), 2 threads, v5-Small-MF's Q8_0 file, 3 rounds each
+alternately (2026-12-16, booted 01:52 UTC, steal 0%): at int8 RTFx 8.55 to 10.34 (codec 10.29 to 7.62 s, the first
+audio 0.73 to 0.36 s, the peak 1,385 to 887 MiB), at f32 2.76 to 3.48 (codec 33.1 to 22.65 s).
+
 Against the peak of the instruction each precision runs on (`bench/share.py`), the sampling's products ran at 78 to
 81% of the float32 FMA's at f32, 61 to 66% of vdpbf16ps's at bf16 and 43 to 46% of vpdpbusd's at int8, and the
 codec's at 66%, 43% and 29%: int8 pays a scale and a conversion per block of 32 inputs, its tiles keep 6 rows, and each
