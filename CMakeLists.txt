@@ -26,6 +26,7 @@ add_library(irodori STATIC
     src/duration.cpp
     src/unicode.cpp
     src/text-normalizer.cpp
+    src/sentences.cpp
     src/tokenizer.cpp
     src/text-encoder.cpp
     src/sampler.cpp
@@ -93,6 +94,9 @@ target_link_libraries(dit-check PRIVATE irodori)
 
 add_executable(text-check tests/text-check.cpp)
 target_link_libraries(text-check PRIVATE irodori)
+
+add_executable(sentences-check tests/sentences-check.cpp)
+target_link_libraries(sentences-check PRIVATE irodori)
 
 add_executable(voice-check tests/voice-check.cpp)
 target_link_libraries(voice-check PRIVATE irodori)
