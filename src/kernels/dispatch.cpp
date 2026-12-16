@@ -35,6 +35,9 @@ const Kernels & avx512_kernels();
 const Kernels & avx512_skx_kernels();
 const Kernels & avx512_vnni_kernels();
 #endif
+#if defined(__aarch64__)
+const Kernels & neon_kernels();
+#endif
 
 const char * precision_name(Precision p) {
     switch (p) {
@@ -175,6 +178,13 @@ Fit amx_fit(const Precisions & p, std::string & note) {
 #endif
 #endif
 
+#if defined(__aarch64__)
+Fit neon_fit(const Precisions &, std::string & note) {
+    note = "the CPU has Advanced SIMD";
+    return Fit::Runs;
+}
+#endif
+
 }  // namespace
 
 const std::vector<KernelSet> & kernel_sets() {
@@ -186,6 +196,9 @@ const std::vector<KernelSet> & kernel_sets() {
         {"avx512", avx512_fit, avx512_kernels},
         {"avx512-vnni", avx512_vnni_fit, avx512_vnni_kernels},
         {"avx512-skx", avx512_skx_fit, avx512_skx_kernels},
+#endif
+#if defined(__aarch64__)
+        {"neon", neon_fit, neon_kernels},
 #endif
         {"plain", plain_fit, plain_kernels},
     };
