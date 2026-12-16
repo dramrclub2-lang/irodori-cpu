@@ -17,6 +17,7 @@
 #include "audio-eval.h"
 #include "audio/aac-huffman.h"
 #include "audio/aac.h"
+#include "audio/bitwriter.h"
 #include "audio/fft.h"
 #include "audio/mp3-huffman.h"
 #include "audio/mp3-tables.h"
@@ -101,6 +102,27 @@ bool check_tables_and_mdct() {
     for (int cb = 1; cb <= 11; cb++) {
         const auto & book = aac::kCodebooks[cb];
         if (!check_kraft(("AAC CB " + std::to_string(cb)).c_str(), book.len, book.size)) return false;
+    }
+    // The first band requires escapes. Smaller books must still compete on the rest.
+    const int widths[] = {0, 4, 8, 12, 16, 20};
+    const int group[] = {1};
+    int q[20] = {24, -16, 1, 0};
+    std::fill(q + 4, q + 20, 1);
+    const auto plan = aac::plan_sections(q, false, 1, group, 5, widths);
+    aac::SectionPlan split;
+    split.max_sfb = 5;
+    split.num_sec[0] = 2;
+    split.sec[0][0] = {11, 0, 1};
+    split.sec[0][1] = {2, 1, 5};
+    auto size = [&](const aac::SectionPlan & sections) {
+        BitWriter bits;
+        aac::write_section_data(bits, sections, false);
+        aac::write_spectral_data(bits, sections, q, group, widths);
+        return static_cast<int>(bits.bit_pos());
+    };
+    if (size(plan) != plan.section_bits + plan.spectral_bits || size(plan) > size(split)) {
+        std::printf("AAC section cost disagrees with the writer or exceeds a valid split  FAIL\n");
+        return false;
     }
     std::printf("tables & MDCT invariants: ok\n");
     return true;

@@ -111,7 +111,6 @@ SectionPlan plan_sections(const int * q_grouped,
         const int gl = group_len[g];
         // Precompute per-band costs for every codebook 0..11.
         int band_cost[kMaxSfbLong][12];
-        int pref[12][kMaxSfbLong + 1]{};
         bool band_is_zero[kMaxSfbLong]{};
 
         int off = group_off;
@@ -133,7 +132,6 @@ SectionPlan plan_sections(const int * q_grouped,
                 // Account for the 1-bit dpcm=0 scalefactor cost if an all-zero band merges into a non-zero section.
                 if (all_zero && cb != 0 && c < kInfBits) c += 1;
                 band_cost[s][cb] = c;
-                pref[cb][s + 1] = std::min(kInfBits, pref[cb][s] + c);
             }
         }
         group_off = off;
@@ -150,10 +148,11 @@ SectionPlan plan_sections(const int * q_grouped,
         for (int s = 1; s <= max_sfb; s++) {
             for (int cb = 0; cb < 12; cb++) {
                 if (band_cost[s - 1][cb] >= kInfBits) continue;
+                int spec_b = 0;
                 for (int k = s - 1; k >= 0; k--) {
                     if (band_cost[k][cb] >= kInfBits) break;
+                    spec_b += band_cost[k][cb];
                     if (dp[k] >= kInfBits) continue;
-                    const int spec_b = pref[cb][s] - pref[cb][k];
                     const int cand = dp[k] + section_header_bits(s - k, is_short) + spec_b;
                     if (cand < dp[s]) {
                         dp[s] = cand;
