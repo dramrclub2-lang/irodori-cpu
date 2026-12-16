@@ -12,6 +12,7 @@ void run_sme_f32(const Block & b);
 void run_sme_f16(const Block & b);
 void run_sme_bf16(const Block & b);
 void run_sme_int8(const Block & b);
+void run_sme_q8(const Block & b);
 void pack_sme_f32(const void * const * x, int64_t rows, int64_t in, void * out);
 void pack_sme_bf16(const void * const * x, int64_t rows, int64_t in, void * out);
 void pack_sme_int8(const void * const * x, int64_t rows, int64_t in, void * out);
@@ -53,6 +54,20 @@ template <Weight W> void sums(const uint8_t * x, const uint8_t * w, int64_t step
     }
 }
 
+/** The float sums of a tile of rows from r0 and panel t to y. */
+inline void store_sums(const Block & b, int64_t r0, int64_t t, svbool_t c0, svbool_t c1) __arm_streaming __arm_in("za") {
+    const int64_t n = b.rows - r0 < kRows ? b.rows - r0 : kRows;
+    float * y = b.y + r0 * b.y_stride + t * kCols;
+    for (int64_t r = 0; r < n && r < kLanes; r++) {
+        svst1_hor_za32(0, (uint32_t) r, c0, y + r * b.y_stride);
+        svst1_hor_za32(1, (uint32_t) r, c1, y + r * b.y_stride + kLanes);
+    }
+    for (int64_t r = kLanes; r < n; r++) {
+        svst1_hor_za32(2, (uint32_t) (r - kLanes), c0, y + r * b.y_stride);
+        svst1_hor_za32(3, (uint32_t) (r - kLanes), c1, y + r * b.y_stride + kLanes);
+    }
+}
+
 template <Weight W> __arm_new("za") __arm_locally_streaming void run(const Block & b) {
     const int64_t group = W == Weight::BF16 ? 2 : 1, steps = (b.in + group - 1) / group;
     const int64_t panel = steps * kCols * (W == Weight::F16 ? 2 : 4), tile = steps * kRows * 4;
@@ -72,16 +87,7 @@ template <Weight W> __arm_new("za") __arm_locally_streaming void run(const Block
             for (int j = 0; j < b.terms; j++) {
                 sums<W>(static_cast<const uint8_t *>(b.packed[j]) + r0 / kRows * tile, static_cast<const uint8_t *>(b.w[j]) + t * panel, steps);
             }
-            const int64_t n = b.rows - r0 < kRows ? b.rows - r0 : kRows;
-            float * y = b.y + r0 * b.y_stride + t * kCols;
-            for (int64_t r = 0; r < n && r < kLanes; r++) {
-                svst1_hor_za32(0, (uint32_t) r, c0, y + r * b.y_stride);
-                svst1_hor_za32(1, (uint32_t) r, c1, y + r * b.y_stride + kLanes);
-            }
-            for (int64_t r = kLanes; r < n; r++) {
-                svst1_hor_za32(2, (uint32_t) (r - kLanes), c0, y + r * b.y_stride);
-                svst1_hor_za32(3, (uint32_t) (r - kLanes), c1, y + r * b.y_stride + kLanes);
-            }
+            store_sums(b, r0, t, c0, c1);
         }
     }
 }
@@ -180,6 +186,44 @@ __arm_new("za") __arm_locally_streaming void run_sme_int8(const Block & b) {
                     }
                 }
             }
+        }
+    }
+}
+
+// Q8_0's panels hold 16 channels, so a tile takes two, the second again for an odd one's sums, which are not stored.
+__arm_new("za") __arm_locally_streaming void run_sme_q8(const Block & b) {
+    const svbool_t all = svptrue_b32();
+    const svcount_t both = svptrue_c32();
+    const svfloat32_t one = svdup_n_f32(1.0f);
+    const int64_t blocks = b.in / 32;
+    for (int64_t t = 0; t * kCols < b.cols; t++) {
+        const int64_t cols = b.cols - t * kCols;
+        const svbool_t c0 = svwhilelt_b32_s64(0, cols), c1 = svwhilelt_b32_s64(kLanes, cols);
+        const svfloat32_t b0 = svld1_f32(all, b.bias + t * kCols), b1 = svld1_f32(c1, b.bias + t * kCols + kLanes);
+        for (int64_t r0 = 0; r0 < b.rows; r0 += kRows) {
+            svzero_za();
+            svmopa_za32_f32_m(0, all, all, one, b0);
+            svmopa_za32_f32_m(1, all, all, one, b1);
+            svmopa_za32_f32_m(2, all, all, one, b0);
+            svmopa_za32_f32_m(3, all, all, one, b1);
+            for (int j = 0; j < b.terms; j++) {
+                const float * x = static_cast<const float *>(b.packed[j]) + r0 * b.in;
+                const Q8Panel * p0 = static_cast<const Q8Panel *>(b.w[j]) + 2 * t * blocks, * p1 = cols > kLanes ? p0 + blocks : p0;
+                for (int64_t k = 0; k < blocks; k++, p0++, p1++) {
+                    const svfloat32_t d0 = svcvt_f32_f16_x(all, svreinterpret_f16_u32(svld1uh_u32(all, p0->d)));
+                    const svfloat32_t d1 = svcvt_f32_f16_x(all, svreinterpret_f16_u32(svld1uh_u32(all, p1->d)));
+                    for (int64_t i = 0; i < 32; i++, x += kRows) {
+                        const svfloat32x2_t xv = svld1_f32_x2(both, x);
+                        const svfloat32_t w0 = svmul_f32_x(all, d0, svcvt_f32_s32_x(all, svld1sb_s32(all, p0->q[i])));
+                        const svfloat32_t w1 = svmul_f32_x(all, d1, svcvt_f32_s32_x(all, svld1sb_s32(all, p1->q[i])));
+                        svmopa_za32_f32_m(0, all, all, svget2_f32(xv, 0), w0);
+                        svmopa_za32_f32_m(1, all, all, svget2_f32(xv, 0), w1);
+                        svmopa_za32_f32_m(2, all, all, svget2_f32(xv, 1), w0);
+                        svmopa_za32_f32_m(3, all, all, svget2_f32(xv, 1), w1);
+                    }
+                }
+            }
+            store_sums(b, r0, t, c0, c1);
         }
     }
 }

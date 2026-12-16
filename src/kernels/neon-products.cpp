@@ -63,12 +63,12 @@ void run_rows(const Isa & isa, const Product & p, int64_t r_begin, int64_t r_end
     if (dense(w)) return run_dense(isa, p, r_begin, r_end);
     const Format f = w.format;
     Layout l = layout(isa, f);
-    if (f == Format::Q8_0) l = {1, kQ8Cols, 32};
+    if (f == Format::Q8_0) l = {isa.f32.rows, kQ8Cols, 32};
     const int64_t in = grouped(w.in, l), ot = panels(w.out, l), bytes = row_bytes(form(isa, f), w.in);
     const int64_t panel_bytes = f == Format::Q8_0 ? w.in / kQ8Block * (int64_t) sizeof(Q8Panel) : in * l.cols * element_bytes(f);
     const auto run = f == Format::F32 ? isa.run_f32 : f == Format::F16 ? isa.run_f16 : f == Format::BF16 ? isa.run_bf16
-                   : f == Format::Int8 ? isa.run_int8 : run_q8;
-    const auto pack = f == Format::Q8_0 ? nullptr : f == Format::Int8 ? isa.pack_int8 : f == Format::BF16 ? isa.pack_bf16 : isa.pack_f32;
+                   : f == Format::Int8 ? isa.run_int8 : isa.run_q8;
+    const auto pack = f == Format::Int8 ? isa.pack_int8 : f == Format::BF16 ? isa.pack_bf16 : isa.pack_f32;
     if ((int64_t) t_zeros.size() < bytes) t_zeros.resize((size_t) bytes, 0);
     const float * bias = p.bias;
     if (w.out % l.cols != 0) {

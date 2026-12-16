@@ -21,10 +21,10 @@ void dot_dotprod_int8(const int8_t * const * x, int n, const int8_t * w, int64_t
 extern const Isa kI8mm;
 #if defined(__APPLE__) && !defined(IRODORI_MMLA)
 const Isa kI8mm = {"i8mm", {6, 16, 1}, {6, 16, 2}, {6, 16, 4}, Form::BF16, run_neon_f32, run_neon_f16, run_bfmlal,
-                   run_dotprod_int8, nullptr, nullptr, nullptr, dot_dotprod_int8};
+                   run_dotprod_int8, run_neon_q8, nullptr, nullptr, nullptr, dot_dotprod_int8};
 #else
 const Isa kI8mm = {"i8mm", {6, 16, 1}, {6, 16, 4}, {6, 16, 8}, Form::BF16, run_neon_f32, run_neon_f16, run_bfmmla,
-                   run_i8mm_int8, nullptr, nullptr, nullptr, dot_dotprod_int8};
+                   run_i8mm_int8, run_neon_q8, nullptr, nullptr, nullptr, dot_dotprod_int8};
 #endif
 
 }  // namespace neon

@@ -18,7 +18,7 @@ void dot_neon_int8(const int8_t * const * x, int n, const int8_t * w, int64_t in
 
 extern const Isa kNeon;
 const Isa kNeon = {"neon", {6, 16, 1}, {6, 16, 1}, {4, 16, 2}, Form::BF16Wide, run_neon_f32, run_neon_f16, run_neon_bf16, run_neon_int8,
-                   nullptr, nullptr, nullptr, dot_neon_int8};
+                   run_neon_q8, nullptr, nullptr, nullptr, dot_neon_int8};
 
 namespace {
 

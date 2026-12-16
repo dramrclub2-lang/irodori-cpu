@@ -21,7 +21,7 @@ void run_neon_f16(const Block & b);
 void run_neon_bf16(const Block & b);
 void run_neon_int8(const Block & b);
 void dot_neon_int8(const int8_t * const * x, int n, const int8_t * w, int64_t in, int32_t * sums);
-void run_q8(const Block & b);
+void run_neon_q8(const Block & b);
 
 namespace {
 
@@ -179,7 +179,7 @@ template <int R> void tile_int8(const Block & b, int j, int64_t r0, int64_t t) {
 void run_neon_f32(const Block & b) { run<Weight::F32>(b); }
 void run_neon_f16(const Block & b) { run<Weight::F16>(b); }
 void run_neon_bf16(const Block & b) { run<Weight::BF16>(b); }
-void run_q8(const Block & b) { run<Weight::Q8>(b); }
+void run_neon_q8(const Block & b) { run<Weight::Q8>(b); }
 
 void run_neon_int8(const Block & b) {
     // A tap's panel stays in the cache over the block's rows.

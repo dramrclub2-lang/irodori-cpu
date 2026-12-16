@@ -16,12 +16,13 @@ namespace irodori::neon {
 /** A set's matrix products: how each format's weights lie, the form of its input, and the tiles. */
 struct Isa {
     const char * name;
-    Layout f32, bf16, int8;  // f32's also F16's
+    Layout f32, bf16, int8;  // f32's also F16's; Q8_0's panels are the same for every set (Q8Panel)
     Form bf16_form;
     void (*run_f32)(const Block &);
     void (*run_f16)(const Block &);
     void (*run_bf16)(const Block &);
     void (*run_int8)(const Block &);
+    void (*run_q8)(const Block &);
     // A Block's rows of one term, `in` inputs each, laid out as the tiles read them, or null where they read them as
     // they are: [tile][ceil(in / group)][rows][group].
     void (*pack_f32)(const void * const * x, int64_t rows, int64_t in, void * out);
@@ -40,9 +41,9 @@ inline bool rounds_input(const Packed & w) { return w.format == Format::BF16 || 
 /** A single output channel lies as its own row of inputs, [tap][in], which run_dense() reads. */
 inline bool dense(const Packed & w) { return w.out == 1; }
 
-/** Q8_0 runs on the NEON tiles in every set, 16 channels a panel. */
+/** Q8_0's panels have 16 channels in every set; its rows are float32, packed where a set packs those. */
 constexpr int64_t kQ8Cols = 16;
-void run_q8(const Block & b);
+void run_neon_q8(const Block & b);
 
 /** One input of a product: output row r reads input row r + offset when lo <= r < hi, and zeros otherwise. */
 struct Term {
