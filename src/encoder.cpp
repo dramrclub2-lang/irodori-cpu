@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "stages.h"
+
 namespace irodori {
 
 namespace {
@@ -76,6 +78,7 @@ std::vector<float> CodecEncoder::run(const std::string & name, const std::vector
     if ((int64_t) x.size() != t * c.in) throw std::logic_error(name + " was given input of another width");
     std::vector<float> y((size_t) (t * c.out));
     k_.conv1d(x.data(), t, c.w, c.bias, dilation, y.data());
+    count_macs((double) t * c.in * c.out * c.k);
     return y;
 }
 
