@@ -29,19 +29,24 @@ namespace irodori {
  * on x86, 8.3 by clang on an Apple M5, 8.4 on the ARM sets and 7.9 on the AVX-512 ones; ref-tags with the BF16
  * attention gave 9.2 on plain and 7.9 on neon, whose BF16 attention equals plain's to the bit, and plain itself, the
  * dump's latents moved by one float32 rounding, 7.8 to 10.4 over 12 copies (2026-12-16).
+ *
+ * The distilled decoders came 113.6, 40.9 and 27.8 dB and up from the official at f32, bf16 and int8 on five dumps, the
+ * codec's own 113.7, 46.1 and 28.5 (the ARM and plain kernels, 2026-12-17). noise-kv has no official output of theirs;
+ * against their own f32, which stands for it, bf16 put w384-48k at 35.3 dB there with the plain kernels and 33.9 with
+ * sme, so bf16 holds them to 30, and int8 to the codec's 20 (w384-48k 21.8, the codec's own 22.7).
  */
 struct Bounds {
-    double codec, branch, velocity, latent, synthesis;
+    double codec, distilled, branch, velocity, latent, synthesis;
 };
 
 inline Bounds bounds_for(Precision p, const Gguf & model) {
     const double any = -INFINITY;
     switch (p) {
         case Precision::F32:
-            if (model.tensor("dit.blk.0.attn_q").type == DType::Q8_0) return {100, 20, 20, any, any};
-            return {100, 20, 20, 10, 10};
-        case Precision::BF16: return {35, 20, 12, any, any};
-        case Precision::Int8: return {20, 18, 6, any, any};
+            if (model.tensor("dit.blk.0.attn_q").type == DType::Q8_0) return {100, 100, 20, 20, any, any};
+            return {100, 100, 20, 20, 10, 10};
+        case Precision::BF16: return {35, 30, 20, 12, any, any};
+        case Precision::Int8: return {20, 20, 18, 6, any, any};
     }
     return {};
 }

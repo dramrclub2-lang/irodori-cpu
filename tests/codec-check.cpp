@@ -147,11 +147,11 @@ int main(int argc, char ** argv) {
             const bool continuation = std::filesystem::exists(dir + "/continuation_latent.npy");
             const std::vector<float> latent =
                 continuation ? read_npy(dir + "/decode_latent.npy").data : std::vector<float>(xs.data.end() - (ptrdiff_t) n, xs.data.end());
-            const double bound = bounds_for(kernels.precision, model).codec;
-            ok = check(own, latent, dir, bound) && ok;
+            const Bounds bounds = bounds_for(kernels.precision, model);
+            ok = check(own, latent, dir, bounds.codec) && ok;
             for (const std::string & name : decoders) {
                 const std::string official = dir + "/decoder-" + name;
-                if (name != kOwnDecoder && std::filesystem::exists(official)) ok = check(codec(name), latent, official, bound) && ok;
+                if (name != kOwnDecoder && std::filesystem::exists(official)) ok = check(codec(name), latent, official, bounds.distilled) && ok;
             }
         }
         std::printf(ok ? "ok\n" : "FAILED\n");
