@@ -56,17 +56,47 @@ def decode(path, rate=48000):
 
 
 def lag(reference, degraded, most=4096):
-    """Compare the same samples at every delay. Raw correlation can prefer a louder pitch period (s01.wav)."""
-    step = max(1, len(reference) // 1024)
-    ref = reference[::step]
-    padded = [0.0] * most + degraded + [0.0] * (most + max(0, len(reference) - len(degraded)))
-
-    def error(d):
-        offset = most + d
-        seg = padded[offset:offset + len(reference):step]
-        return sum((a - b) * (a - b) for a, b in zip(ref, seg))
-
-    return min(range(-most, most + 1), key=lambda d: (error(d), abs(d)))
+    """The delay of degraded behind reference, by normalized correlation over a stretch of speech."""
+    start = max(range(0, max(1, len(reference) - 48000), 4800), key=lambda i: sum(abs(v) for v in reference[i:i + 4800]))
+    ref = reference[start:start + min(len(reference) - start, 96000)]
+    try:
+        import numpy as np
+        seg_start = max(0, start - most)
+        seg_end = min(len(degraded), start + len(ref) + most)
+        a = np.asarray(ref, dtype=np.float64)
+        b = np.asarray(degraded[seg_start:seg_end], dtype=np.float64)
+        if len(b) >= len(a) and len(a) > 0:
+            n = 1 << (len(a) + len(b) - 1).bit_length()
+            cc = np.fft.irfft(np.fft.rfft(b, n) * np.conj(np.fft.rfft(a, n)), n)
+            j_lo = max(0, start - most - seg_start)
+            j_hi = min(len(b) - len(a), start + most - seg_start)
+            if j_lo <= j_hi:
+                cs = np.concatenate(([0.0], np.cumsum(b * b)))
+                eb = cs[j_lo + len(a):j_hi + len(a) + 1] - cs[j_lo:j_hi + 1]
+                score = cc[j_lo:j_hi + 1] / np.sqrt(np.maximum(eb, 1e-30))
+                return seg_start + j_lo + int(np.argmax(score)) - start
+    except ImportError:
+        pass
+    sub = ref[:2048]
+    best, at = -1.0, 0
+    for d in range(-most, most + 1):
+        seg = degraded[start + d:start + d + len(sub)] if start + d >= 0 else []
+        if len(seg) < len(sub):
+            continue
+        eb = sum(b * b for b in seg)
+        c = sum(a * b for a, b in zip(sub, seg)) / math.sqrt(max(eb, 1e-30))
+        if c > best:
+            best, at = c, d
+    best = -1.0
+    for d in range(at - 4, at + 5):
+        seg = degraded[start + d:start + d + len(ref)] if start + d >= 0 else []
+        if len(seg) < len(ref):
+            continue
+        eb = sum(b * b for b in seg)
+        c = sum(a * b for a, b in zip(ref, seg)) / math.sqrt(max(eb, 1e-30))
+        if c > best:
+            best, at = c, d
+    return at
 
 
 def aligned(reference, degraded):
