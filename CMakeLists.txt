@@ -86,7 +86,8 @@ function(add_isa NAME FLAGS)
         set(linked ${CMAKE_BINARY_DIR}/${NAME}.o)
         add_custom_command(OUTPUT ${linked}
             COMMAND ${CMAKE_LINKER} -r --force-group-allocation -o ${linked}.all $<TARGET_OBJECTS:${NAME}>
-            COMMAND ${CMAKE_OBJCOPY} --wildcard --keep-global-symbol=_ZN7irodori*_kernelsEv ${linked}.all ${linked}
+            COMMAND ${CMAKE_OBJCOPY} --wildcard --keep-global-symbol=_ZN7irodori*_kernelsEv
+                    --keep-global-symbol=_ZN7irodori4avx2*_vnniE* ${linked}.all ${linked}
             DEPENDS ${NAME} $<TARGET_OBJECTS:${NAME}>
             COMMAND_EXPAND_LISTS VERBATIM)
         target_sources(irodori PRIVATE ${linked})
@@ -107,6 +108,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     add_isa(kernels-avx512 "-mavx512f;-mavx512bw;-mavx512vl;-mfma" ${AVX512_SOURCES})
     set_source_files_properties(src/kernels/avx512-vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx512vnni")
     set_source_files_properties(src/kernels/avx512-bf16.cpp PROPERTIES COMPILE_OPTIONS "-mavx512bf16")
+    # No contraction of a product and a sum into an FMA the code does not write, so that int8 keeps plain's values.
+    add_isa(kernels-avx2 "-mavx2;-mfma;-mf16c;-ffp-contract=off"
+        src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
+        src/kernels/avx2-spectral.cpp)
+    add_isa(kernels-avx-vnni "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off" src/kernels/avx-vnni.cpp)
 endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     # The neon set runs on ARMv8.0, so that its files, which the sets above it share, reach any CPU of the architecture.

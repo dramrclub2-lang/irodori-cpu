@@ -39,6 +39,8 @@ int request_amx_tiles() {
 const Kernels & avx512_kernels();
 const Kernels & avx512_skx_kernels();
 const Kernels & avx512_vnni_kernels();
+const Kernels & avx_vnni_kernels();
+const Kernels & avx2_kernels();
 #endif
 #if defined(__aarch64__)
 const Kernels & neon_kernels();
@@ -186,6 +188,34 @@ Fit amx_fit(const Precisions & p, std::string & note) {
     return Fit::Runs;
 }
 #endif
+
+bool has_avx2() {
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c");
+}
+
+Fit avx_vnni_fit(const Precisions & p, std::string & note) {
+    if (!has_avx2() || !__builtin_cpu_supports("avxvnni")) {
+        note = has_avx2() ? "the CPU lacks AVX-VNNI" : "the CPU lacks AVX2, FMA or F16C";
+        return Fit::LacksSet;
+    }
+    note = uses(p, Precision::Int8) ? "the CPU has AVX2, FMA, F16C and AVX-VNNI; int8 runs on vpdpbusd"
+                                    : "the CPU has AVX2, FMA, F16C and AVX-VNNI";
+    return Fit::Runs;
+}
+
+// bf16 widens its values to float32 for FMA, so it runs no faster than f32 here; int8 runs on vpmaddubsw, which takes
+// four instructions where vpdpbusd takes one.
+Fit avx2_fit(const Precisions & p, std::string & note) {
+    if (!has_avx2()) {
+        note = "the CPU lacks AVX2, FMA or F16C";
+        return Fit::LacksSet;
+    }
+    note = uses(p, Precision::Int8) ? "the CPU has AVX2, FMA and F16C, but not AVX-VNNI; int8 runs on vpmaddubsw"
+                                    : "the CPU has AVX2, FMA and F16C";
+    if (uses(p, Precision::BF16)) note += "; bf16 is multiplied in float32, no faster than f32";
+    return Fit::Runs;
+}
 #endif
 
 #if defined(__aarch64__)
@@ -267,6 +297,8 @@ const std::vector<KernelSet> & kernel_sets() {
         {"avx512", avx512_fit, avx512_kernels},
         {"avx512-vnni", avx512_vnni_fit, avx512_vnni_kernels},
         {"avx512-skx", avx512_skx_fit, avx512_skx_kernels},
+        {"avx-vnni", avx_vnni_fit, avx_vnni_kernels},
+        {"avx2", avx2_fit, avx2_kernels},
 #endif
 #if defined(__aarch64__)
 #if defined(IRODORI_SME)

@@ -211,8 +211,9 @@ const std::vector<KernelSet> & kernel_sets();
 
 /**
  * The fastest set this CPU runs every part of `p` on, or the one IRODORI_KERNELS names; `why` says which and why. A CPU
- * that has a set's base instructions but not what a part needs (AVX512_BF16, AVX512_VNNI) is refused rather than run on
- * the plain kernels. Its products run at the DiT's precision; kernels_at() gives each part its own.
+ * that has a set's base instructions but not what a part needs (AVX512_BF16, AVX512_VNNI) runs the next set that has
+ * it, and `why` names what the faster one lacks; it is refused rather than run on the plain kernels. Its products run
+ * at the DiT's precision; kernels_at() gives each part its own.
  */
 Kernels select_kernels(const Precisions & p, const char ** why = nullptr);
 
