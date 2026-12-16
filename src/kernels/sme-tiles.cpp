@@ -141,6 +141,9 @@ void run_sme_f32(const Block & b) { run<Weight::F32>(b); }
 void run_sme_f16(const Block & b) { run<Weight::F16>(b); }
 void run_sme_bf16(const Block & b) { run<Weight::BF16>(b); }
 
+// The sums are converted and scaled here, though it takes the unit that a cluster's cores share: storing them for the
+// cores to convert kept four threads' smopa at its peak in a loop of tiles alone, but a decoder pass then took 403 ms
+// where it takes 387, the sums having to come back through the L2 cache (Apple M5, 4 threads, 2026-12-16).
 __arm_new("za") __arm_locally_streaming void run_sme_int8(const Block & b) {
     const int64_t steps = (b.in + 3) / 4;
     const svbool_t bytes = svptrue_b8();

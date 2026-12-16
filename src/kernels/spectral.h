@@ -22,6 +22,13 @@
 #else
 #define SPECTRAL_UNROLL _Pragma("GCC unroll 16")
 #endif
+// Clang on ARM otherwise calls a transform's stages with every value in memory: 59 ns for four channels on an Apple M5
+// where the whole inline takes 26 (2026-12-16). GCC on x86 decides for itself, as the AVX-512 set was measured.
+#if defined(__aarch64__)
+#define SPECTRAL_INLINE __attribute__((always_inline)) inline
+#else
+#define SPECTRAL_INLINE
+#endif
 
 namespace irodori::spectral {
 
@@ -62,7 +69,7 @@ constexpr int bit_reversed(int k) { return ((k & 1) << 3) | ((k & 2) << 1) | ((k
 template <class O> struct Fft {
     using V = typename O::V;
 
-    template <int Len, bool Inverse> static void stages(V * re, V * im, const Twiddles & t) {
+    template <int Len, bool Inverse> SPECTRAL_INLINE static void stages(V * re, V * im, const Twiddles & t) {
         if constexpr (Len <= kHalf) {
             SPECTRAL_UNROLL for (int i = 0; i < kHalf; i += Len) {
                 SPECTRAL_UNROLL for (int j = 0; j < Len / 2; j++) {
@@ -92,7 +99,7 @@ template <class O> struct Fft {
     }
 
     // The 16-point complex DFT in place, unnormalized; backwards with Inverse.
-    template <bool Inverse> static void complex16(V * re, V * im, const Twiddles & t) {
+    template <bool Inverse> SPECTRAL_INLINE static void complex16(V * re, V * im, const Twiddles & t) {
         SPECTRAL_UNROLL for (int k = 0; k < kHalf; k++) {
             const int r = bit_reversed(k);
             if (r > k) {
@@ -107,7 +114,7 @@ template <class O> struct Fft {
     }
 
     /** u[0..32) to the DFT's bins 0..16 (ur, ui); bins 1 to 15 come out twice their value, ui[0] and ui[16] unset. */
-    static void forward(const V * u, V * ur, V * ui) {
+    SPECTRAL_INLINE static void forward(const V * u, V * ur, V * ui) {
         const Twiddles & t = twiddles();
         V zr[kHalf], zi[kHalf];
         SPECTRAL_UNROLL for (int n = 0; n < kHalf; n++) {
@@ -134,7 +141,7 @@ template <class O> struct Fft {
     }
 
     /** Bins 0..16 of a real signal (yi[0] and yi[16] unread) to 32 times the signal, y[0..32). */
-    static void inverse(const V * yr, const V * yi, V * y) {
+    SPECTRAL_INLINE static void inverse(const V * yr, const V * yi, V * y) {
         const Twiddles & t = twiddles();
         V zr[kHalf], zi[kHalf];
         zr[0] = O::add(yr[0], yr[kHalf]);

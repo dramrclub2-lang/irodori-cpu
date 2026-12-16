@@ -176,14 +176,15 @@ void conv1d(const Isa & isa, const float * x, int64_t t, const Packed & w, const
 
 void conv_transpose(const Isa & isa, const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y, const Snake * pre) {
     // Output sample f * s + j of phase j is tap j + s/2 of input frame f, plus tap j + s/2 + s of frame f - 1 in the
-    // first half of the phases or tap j - s/2 of frame f + 1 in the second: two terms per phase.
+    // first half of the phases or tap j - s/2 of frame f + 1 in the second: two terms per phase, the lower tap first,
+    // as the plain kernels sum them.
     const Input in(isa, w, x, t, pre);
     const int64_t half = stride / 2;
     std::vector<Product> ps;
     for (int64_t j = 0; j < stride; j++) {
         Product p{y + j * w.out, stride * w.out, t, &w, bias, in.scales, {}, 2};
-        p.terms[0] = {in.x, 0, 0, t, j + half};
-        p.terms[1] = j < half ? Term{in.x, -1, 1, t, j + half + stride} : Term{in.x, 1, 0, t - 1, j - half};
+        p.terms[j < half ? 0 : 1] = {in.x, 0, 0, t, j + half};
+        p.terms[j < half ? 1 : 0] = j < half ? Term{in.x, -1, 1, t, j + half + stride} : Term{in.x, 1, 0, t - 1, j - half};
         ps.push_back(p);
     }
     run(isa, ps);
