@@ -13,6 +13,7 @@
 | `--add-voice NAME=FILE` | `worker` で使う声を voice file から登録する。何度でも指定できる |
 | `--voice FILE\|none` | `say` で使う声。`none` は声をモデルに任せる |
 | `--text TEXT`、`-o OUT.wav` | `say` が読むテキストと、書き出す WAVE ファイル |
+| `--original-audio FILE`、`--original-text TEXT` | `say` で、前の音声の WAVE ファイルと、その音声で話している言葉。両方を渡すと、`--text` をその続きとして読む |
 
 MODEL には `.gguf` のファイルのパスか、`irodori-tts-v5-mf`、`irodori-tts-v5` の名前を渡します。名前には `:q8_0`(既定)か `:f16` を付けられます。名前で渡したモデルがまだなければ、最初に取ってきます。
 
@@ -41,6 +42,7 @@ speech.cpp の Irodori-TTS と同じ名前、同じ範囲です。`irodori-cpu o
 | `instructions` | 話し方の指示(例: 「明るく元気な話し方」) |
 | `keep_tail`、`tail_window_size`、`tail_std_threshold`、`tail_mean_threshold` | 音声の末尾の無音を切る処理 |
 | `language` | `auto` か `ja` |
+| `original_text` | 前の音声で話している言葉。前の音声(worker の `chunk`、serve の `original_audio`、`say` の `--original-audio`)と一緒に渡すと、その続きを話す。すべてのリクエストに共通の既定値にはできない |
 
 v5-Small だけが受け付けるもの:
 
@@ -53,7 +55,7 @@ v5-Small だけが受け付けるもの:
 | `truncation_factor`、`rescale_k`、`rescale_sigma`、`sway_coeff` | ノイズの切り詰め、速度の補正、ステップの配置 |
 | `speaker_uncond_mode`、`speaker_kv_scale`、`speaker_kv_min_t`、`speaker_kv_max_layers` | 話者の条件の扱い |
 
-受け付けないオプションを渡すと、`unsupported` のエラーになります。型が違えば `invalid_argument`、範囲の外なら `out_of_range` です。前の音声の続きを話させる `original_text` は、irodori-cpu では受け付けません。
+受け付けないオプションを渡すと、`unsupported` のエラーになります。型が違えば `invalid_argument`、範囲の外なら `out_of_range` です。
 
 ## 精度
 

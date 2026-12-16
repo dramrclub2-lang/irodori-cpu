@@ -83,6 +83,19 @@ curl -N http://127.0.0.1:8080/v1/audio/speech \
 
 `speech.audio.delta` の `audio` を1件ずつ base64 から戻し、順につなぐと音声になります。`wav` の場合は先頭のヘッダーで長さを未確定とします。最後の `speech.audio.done` に `seed`、サンプル数 `samples`、終了理由 `stop` が入ります。
 
+## 前の音声の続きを話す
+
+`original_audio` に前の音声の WAVE ファイルを base64 にして入れ、`original_text` にその音声で話している言葉を入れると、同じ声と話し方で `input` を続けて話します。WAVE は16、24、32ビットの整数か32ビットの浮動小数点で、サンプリングレートとチャンネル数は問いません。2つは一緒に渡します。片方だけなら `invalid_argument` を返します。
+
+```sh
+printf '{"input":"夕方からは晴れるそうです。","voice":"me","original_text":"今日は朝から雨が降っていました。","original_audio":"%s"}' \
+  "$(base64 < before.wav | tr -d '\n')" > request.json
+curl --fail-with-body http://127.0.0.1:8080/v1/audio/speech \
+  -H 'Content-Type: application/json' -d @request.json -o after.wav
+```
+
+`input` を文に分けて読むときは、最初の文だけが前の音声の続きになります。前の音声の使い方と長さの上限は [worker と同じ](worker.md#前の音声の続きを話す)です。
+
 ## 接続を制限する
 
 既定では、このコンピューターからだけ接続できる `127.0.0.1` のポート8080で待ちます。`--host` と `--port` で変更できます。`--port 0` を指定すると、空いているポートを選び、標準エラー出力に番号を書きます。
@@ -97,7 +110,7 @@ irodori-cpu serve irodori-tts-v5-mf --api-key-file ./key.txt --cors-origin https
 
 ## リクエストが通らないとき
 
-HTTP/1.1 で本文の長さを `Content-Length` に指定してください。ヘッダーはリクエスト行を含めて 16 KiB、本文は 64 KiB までです。合成は受け付けた順に1件ずつ行い、接続が切れたらその合成を止めます。同時接続が64件、または処理中と順番待ちの合成が合わせて32件に達すると、新しい接続や合成には HTTP 503 を返します。
+HTTP/1.1 で本文の長さを `Content-Length` に指定してください。ヘッダーはリクエスト行を含めて 16 KiB、本文は 16 MiB までです。合成は受け付けた順に1件ずつ行い、接続が切れたらその合成を止めます。同時接続が64件、または処理中と順番待ちの合成が合わせて32件に達すると、新しい接続や合成には HTTP 503 を返します。
 
 エラーの `param` は該当する項目を示します。値の型や組み合わせが違うと `invalid_argument`、範囲外なら `out_of_range`、受け付けない項目なら `unsupported` を返します。
 
