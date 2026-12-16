@@ -960,6 +960,22 @@ UTC, steal 0%), 3 rounds each, the 20 sentences (152.0 s of speech), v5-Small-MF
 codec took 6.89 to 6.90 s where it took 6.97 to 7.01 (RTFx 11.599 to 11.678); under `CPUQuota=150%` with 2 threads
 10.25 to 10.33 s where 10.33 to 10.46, within the rounds' spread.
 
+The x86 sets then took three things the ARM sets' units already did (Gemini's 1fd4f31): a group of blocks spans the
+phases of the dilation, the bins of a group are spaced by 64 floats so that they do not collide in L1, and the 6 frames
+two neighbouring blocks share carry their snakes over; the inverse transform, its bias, snake2 and the rounding of
+conv2's input are one pass, and every set's sin^2 reduces its argument over a period of 1 and evaluates a polynomial of
+degree 9 (129.5 dB against sin^2 for |x| up to 10, where the decoder's largest is 10.03). The units' values are their
+parts' to the bit, but the snake's: the audio moved, as with the snake's earlier polynomial, and the CER was not
+measured again. kernels-check passed on every x86 and ARM set, and the codec checks at f32, bf16 and int8 on `avx512`,
+`avx2`, `sme` and `neon`, the encoder's and the synthesis's too. Alternately with ba639fe on the development machine
+(booted 2026-12-16 06:59 UTC, steal 0%), 3 rounds, the 20 sentences, v5-Small-MF's Q8_0 file at int8: under
+`CPUQuota=150%` with 2 threads RTFx 8.063 to 8.491 (the rounds 8.007 to 8.069 and 8.464 to 8.494; codec 10.45 to 9.54
+s), on 4 threads 11.484 to 11.885 (codec 6.99 to 6.54 s), the peak memory unchanged. Gemini's other codec commit,
+in_proj folded into conv_in at f32 and blk.1's and blk.2's up convolutions through Winograd's F(3, 2), gained 0.8% under
+the quota and 0.1% on 4 threads on top of main there (1.8% at f32) for 19 to 24 MiB more and 300 lines, and was not
+kept; on the M5 it took the codec 0.2% (`sme`) to 6.7% (`dotprod`, 2 threads) faster, and raised int8's codec on
+noise-kv from 22.8 to 23.8 dB.
+
 ### The parts of `--precision` and the attention in BF16
 
 `--precision` takes the DiT's and the codec's precision first, then `,part=p` for each part set apart (`dit`, `codec`,
