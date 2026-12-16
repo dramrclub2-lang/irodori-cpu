@@ -13,6 +13,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <stdexcept>
+#include <system_error>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
