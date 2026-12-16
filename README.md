@@ -27,7 +27,7 @@
 
 irodori-cpu は、日本語の音声合成モデル [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) の v5-Small と v5-Small-MF を、GPU のないコンピュータで動かすプログラムです。録音した人の声で読み上げることも、声や話し方を言葉で指定することもできます。
 
-- **CPU だけで速く動きます。** 4 vCPU の AMD EPYC では、v5-Small-MF が1秒で3.6秒分の音声を作ります。speech.cpp を CPU で動かすより約9.5倍速く、`--precision int8` では11秒分になります。
+- **CPU だけで速く動きます。** 4 vCPU の AMD EPYC では、v5-Small-MF が1秒で11秒分の音声を作ります。精度を `f32` にしても3.6秒分で、speech.cpp を CPU で動かすより約9.5倍速く動きます。
 - **バイナリ1つで動きます。** Python も CUDA も要りません。モデルは初めて使うときに取得します。
 - **speech.cpp の worker の代わりに使えます。** `speech worker` と同じ JSON Lines でやりとりし、モデルのファイルと voice file も共通です。
 - **公式の実装と照合しています。** テキストの正規化から音声まで、各段階の出力を公式の実装と比べています。
@@ -67,7 +67,7 @@ irodori-cpu say irodori-tts-v5 --voice none --voice-caption "落ち着いた低�
 
 プログラムから使うときは `irodori-cpu worker` を起動します。やりとりの形式は [docs/worker.md](docs/worker.md) にあります。
 
-コンテナのように CPU の使える量が制限されている環境では、`--threads` を論理 CPU の数より少なくすると速くなります。
+スレッドは、既定では物理コアの数だけ使います。cgroup で CPU の使える量が制限されていれば、その量に合わせます。Muse のように制限が外から見えない環境では、`--threads` で減らすと速くなります。
 
 ## Muse で使う
 
@@ -117,7 +117,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 
 ## 精度と速度
 
-`--precision` で、DiT と codec の行列積の精度を選べます。既定の `f32` は、公式の実装にいちばん近い音声を出します。`bf16` と `int8` は速くなる代わりに、同じ文を別のテイクで読んだような音声になります。聞き取りやすさは変わりません。`bf16` には AVX512_BF16 が、`int8` には AVX512_VNNI が必要です。
+`--precision` で、DiT と codec の行列積の精度を選べます。既定の `int8` がいちばん速く、メモリーも少なく済みます。`f32` は、公式の実装にいちばん近い音声を出します。`int8` と `bf16` の音声は、`f32` と比べると同じ文を別のテイクで読んだように聞こえますが、聞き取りやすさは変わりません。`bf16` には AVX512_BF16 が、`int8` には AVX512_VNNI が必要です。
 
 GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませた結果です(2026年12月16日)。速さは、1秒あたりに作れる音声の秒数(RTFx)で表しています。
 

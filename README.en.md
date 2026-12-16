@@ -27,7 +27,7 @@
 
 irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Aratako/Irodori-TTS), a Japanese speech synthesis model, on computers without a GPU. It speaks in the voice of a recorded person, or in a voice and a way of speaking described in words.
 
-- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 3.6 seconds of speech a second, about 9.5 times as fast as speech.cpp on the CPU. With `--precision int8` it makes 11.
+- **Fast on the CPU alone.** On a 4-vCPU AMD EPYC, v5-Small-MF makes 11 seconds of speech a second. At `--precision f32` it still makes 3.6, about 9.5 times as fast as speech.cpp on the CPU.
 - **One binary.** No Python and no CUDA. A model is fetched the first time it is used.
 - **A stand-in for speech.cpp's worker.** It speaks the JSON Lines of `speech worker`, and shares its model files and voice files.
 - **Checked against the official code.** Every stage, from the text's normalization to the audio, is compared with the official implementation.
@@ -67,7 +67,7 @@ irodori-cpu say irodori-tts-v5 --voice none --voice-caption "落ち着いた低�
 
 From a program, start `irodori-cpu worker`; [docs/worker.md](docs/worker.md) has its protocol.
 
-Where the CPU time is capped, as in a container, fewer `--threads` than logical CPUs run faster.
+By default it runs a thread for each physical core, and no more than a cgroup's CPU quota allows. Where the cap cannot be seen, as on Muse, fewer `--threads` run faster.
 
 ## On Muse
 
@@ -117,7 +117,7 @@ Both take a reference's voice, `--voice none` (the model chooses the voice), ins
 
 ## Accuracy and speed
 
-`--precision` chooses the precision of the DiT's and the codec's matrix products. `f32`, the default, gives the speech closest to the official implementation. `bf16` and `int8` are faster, and give what sounds like another take of the same sentence, as easy to make out. `bf16` needs AVX512_BF16 and `int8` needs AVX512_VNNI.
+`--precision` chooses the precision of the DiT's and the codec's matrix products. `int8`, the default, is the fastest and takes the least memory. `f32` gives the speech closest to the official implementation. Against `f32`, `int8` and `bf16` sound like another take of the same sentence, as easy to make out. `bf16` needs AVX512_BF16 and `int8` needs AVX512_VNNI.
 
 Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences, about 150 s of speech (2026-12-16). Speed is given as seconds of speech made a second (RTFx).
 

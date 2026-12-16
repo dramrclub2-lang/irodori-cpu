@@ -1,7 +1,8 @@
 #include <cstdlib>
 #include <stdexcept>
-#include <thread>
+#include <utility>
 
+#include "cores.h"
 #include "kernels.h"
 
 namespace irodori {
@@ -172,14 +173,22 @@ namespace {
 
 int g_threads = 0;
 
+/** The default and how it was found, worked out once. */
+const std::pair<int, std::string> & defaults() {
+    static const std::pair<int, std::string> d = [] {
+        std::string why;
+        const int n = default_threads(why);
+        return std::pair<int, std::string>(n, why);
+    }();
+    return d;
+}
+
 }  // namespace
 
 void set_threads(int n) { g_threads = n; }
 
-int threads() {
-    if (g_threads > 0) return g_threads;
-    const unsigned n = std::thread::hardware_concurrency();
-    return n > 0 ? (int) n : 1;
-}
+int threads() { return g_threads > 0 ? g_threads : defaults().first; }
+
+std::string threads_reason() { return g_threads > 0 ? "--threads" : defaults().second; }
 
 }  // namespace irodori

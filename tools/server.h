@@ -15,7 +15,7 @@ struct CommandLine {
     std::vector<std::pair<std::string, std::string>> flags;
     int threads = 0;
     bool low_memory = false;
-    Precisions precision;
+    Precisions precision{Precision::Int8, Precision::Int8, Precision::F32};
 
     http::Config http;
     std::string second_model, voices_dir, key_file;

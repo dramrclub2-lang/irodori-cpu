@@ -8,7 +8,7 @@
 // little-endian mono samples at the model's rate) and one `end` or `error`. The options are speech.cpp's, by its names
 // (src/options.cpp lists them); given as flags in kebab-case (--cfg-scale-text 4) they are the default of every
 // request. The voice files are those `speech voice` writes. --precision chooses what the DiT's and the codec's matrix
-// products multiply, f32|bf16|int8, f32 by default, then each part set apart (src/kernels.h's Precisions). MODEL is a .gguf file or a model's name, fetched the first time (tools/models.h).
+// products multiply, f32|bf16|int8, int8 by default, then each part set apart (src/kernels.h's Precisions). MODEL is a .gguf file or a model's name, fetched the first time (tools/models.h).
 // Messages about the run go to stderr.
 
 #include <algorithm>
@@ -254,7 +254,8 @@ int serve(int argc, char ** argv) {
         if (o.threads > 0) set_threads(o.threads);
         const char * why = nullptr;
         const Kernels kernels = select_kernels(o.precision, &why);
-        std::fprintf(stderr, "kernels: %s (%s), %s, %d threads%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
+        std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
+                     threads_reason().c_str(),
                      o.low_memory ? ", low-memory" : "");
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));

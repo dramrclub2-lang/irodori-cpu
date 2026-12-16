@@ -228,4 +228,7 @@ Kernels kernels_from_env(const char ** why = nullptr);
 void set_threads(int n);
 int threads();
 
+/** How threads() was set: --threads, or what default_threads() found (src/cores.h). */
+std::string threads_reason();
+
 }  // namespace irodori
