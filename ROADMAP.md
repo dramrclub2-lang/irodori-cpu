@@ -188,13 +188,18 @@ HTTP/1.1 を自前で書きます。speech.cpp が使っている cpp-httplib（
 - `irodori-cpu options --json`、worker の `info`、serve の `/v1/models` で、全オプションの名前、型、範囲、既定値と、`--precision` の部分を返します。
 - 一覧は `src/options.cpp` の表から作り、コードと食い違わないようにします。
 
+## あとから決めたこと
+
+2026年12月16日に、次のように決めました。
+
+- SSE のイベントは、speech.cpp と同じ `speech.audio.delta` と `speech.audio.done` にします。
+- `input` は、OpenAI と同じ4096文字までとし、超えたら `out_of_range` を返します。
+- opus のエンコーダーは、CELT のモードだけで作ります。
+- WAV から声を作る endpoint は作りません。声は `irodori-cpu voice` で作ったファイルを使います。
+
 ## まだ決めていないこと
 
 - `--parallel` の N を自動で決める規則は、コアの多い VM で測ってから決めます。
-- WAV から声を作る endpoint の形は、OpenAI のカスタムボイスの文書を読んでから、それに合わせるかどうかを決めます。
-- `input` の長さに上限を設けるかを決めます。OpenAI の上限は4096文字です。
-- SSE のイベントの形を決めます。OpenAI の文書には書かれていないので、speech.cpp の `speech.audio.delta` と `speech.audio.done` に合わせるかどうかを考えます。
-- opus のエンコーダーを、CELT のモードだけで作るかどうかを決めます。
 - スレッド数を読み込みのときに測って決める方法を入れるかは、5. のとおり、必要になったら決めます。
 
 ## 進める順番（案）
