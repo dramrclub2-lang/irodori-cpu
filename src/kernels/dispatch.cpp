@@ -6,6 +6,7 @@
 #include <sys/sysctl.h>
 #elif defined(__aarch64__) && defined(__linux__)
 #include <sys/auxv.h>
+#include <sys/prctl.h>
 #endif
 
 #include "cores.h"
@@ -43,6 +44,9 @@ const Kernels & avx512_vnni_kernels();
 const Kernels & neon_kernels();
 const Kernels & dotprod_kernels();
 const Kernels & i8mm_kernels();
+#if defined(IRODORI_SME)
+const Kernels & sme_kernels();
+#endif
 #endif
 
 const char * precision_name(Precision p) {
@@ -200,12 +204,40 @@ bool arm_has([[maybe_unused]] const char * name, [[maybe_unused]] bool second, [
 
 bool has_dotprod() { return arm_has("FEAT_DotProd", false, 20); }
 
+/** SME2 with vectors of 512 bits in streaming mode, which the sme set's tiles are written for. */
+bool has_sme() {
+    if (!arm_has("FEAT_SME2", true, 37)) return false;
+#if defined(__APPLE__)
+    int64_t bytes = 0;
+    size_t size = sizeof(bytes);
+    return sysctlbyname("hw.optional.arm.sme_max_svl_b", &bytes, &size, nullptr, 0) == 0 && bytes == 64;
+#elif defined(__linux__) && defined(PR_SME_GET_VL)
+    return (prctl(PR_SME_GET_VL) & PR_SME_VL_LEN_MASK) == 64;
+#else
+    return false;
+#endif
+}
+
+#if defined(IRODORI_SME)
+Fit sme_fit(const Precisions &, std::string & note) {
+    if (!has_sme() || !has_dotprod()) {
+        note = "the CPU lacks SME2 with vectors of 512 bits";
+        return Fit::LacksSet;
+    }
+    note = "the CPU has SME2";
+    return Fit::Runs;
+}
+#endif
+
 Fit i8mm_fit(const Precisions &, std::string & note) {
     if (!has_dotprod() || !arm_has("FEAT_I8MM", true, 13) || !arm_has("FEAT_BF16", true, 14)) {
         note = "the CPU lacks the int8 matrix product or BF16";
         return Fit::LacksSet;
     }
     note = "the CPU has Advanced SIMD with the int8 matrix product and BF16";
+#if !defined(IRODORI_SME)
+    if (has_sme()) note += "; its SME2, which is faster, is not used, as the compiler of this build lacks it";
+#endif
     return Fit::Runs;
 }
 
@@ -237,6 +269,9 @@ const std::vector<KernelSet> & kernel_sets() {
         {"avx512-skx", avx512_skx_fit, avx512_skx_kernels},
 #endif
 #if defined(__aarch64__)
+#if defined(IRODORI_SME)
+        {"sme", sme_fit, sme_kernels},
+#endif
         {"i8mm", i8mm_fit, i8mm_kernels},
         {"dotprod", dotprod_fit, dotprod_kernels},
         {"neon", neon_fit, neon_kernels},

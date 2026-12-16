@@ -95,6 +95,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     target_sources(irodori PRIVATE src/kernels/dotprod-tiles.cpp src/kernels/i8mm-tiles.cpp)
     set_source_files_properties(src/kernels/dotprod-tiles.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod;-ffp-contract=off")
     set_source_files_properties(src/kernels/i8mm-tiles.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm+bf16;-ffp-contract=off")
+    # SME needs a compiler and a runtime that know it (GCC 11 does not); without them the set is left out, which the
+    # i8mm set's note says on a CPU that has it.
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_FLAGS "-march=armv8.2-a+dotprod+i8mm+bf16+sme2")
+    check_cxx_source_compiles("
+        #include <arm_sme.h>
+        __arm_new(\"za\") __arm_locally_streaming void f(float * y) {
+            svzero_za();
+            const svfloat32x2_t v = svld1_f32_x2(svptrue_c32(), y);
+            svmopa_za32_f32_m(0, svptrue_b32(), svptrue_b32(), svget2_f32(v, 0), svget2_f32(v, 1));
+            svst1_hor_za32(0, 0, svptrue_b32(), y);
+        }
+        int main() { float y[64] = {}; f(y); }" IRODORI_HAS_SME)
+    unset(CMAKE_REQUIRED_FLAGS)
+    if(IRODORI_HAS_SME)
+        target_sources(irodori PRIVATE src/kernels/sme.cpp src/kernels/sme-tiles.cpp)
+        set_source_files_properties(src/kernels/sme.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8-a;-ffp-contract=off")
+        set_source_files_properties(src/kernels/sme-tiles.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm+bf16+sme2;-ffp-contract=off")
+        set_source_files_properties(src/kernels/dispatch.cpp PROPERTIES COMPILE_DEFINITIONS IRODORI_SME)
+    endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set_source_files_properties(src/kernels/plain.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
     endif()
