@@ -1,5 +1,6 @@
 #include "synthesizer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
@@ -240,12 +241,14 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     c.text = text_.encode(ids);
     if (r.cancelled && r.cancelled()) return {};
     c.text_tokens = (int64_t) ids.size();
-    // The original text alone, whose frames a continuation's length leaves out.
+    // The original text alone, whose frames a continuation's length leaves out, and the text alone, whose frames it
+    // keeps at least.
     std::vector<int32_t> before;
-    std::vector<float> before_state;
+    std::vector<float> before_state, own_state;
     if (continuation && !r.length.fixed()) {
         before = text_.ids(normalize_text(r.original_text), text_.max_tokens(), "the original text", "original_text");
         before_state = text_.encode(before);
+        own_state = text_.encode(own);
     }
     if (untagged && Sampler::tags_guided(guidance)) {
         // The text without its tags, for the branch of the guidance that leaves them out.
@@ -288,9 +291,14 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
         predicted = Duration::sum(duration_->token_frames(ids, c.text, summary, c.caption, c.style));
         // The runtime predicts a continuation's length from its text alone, which falls short of the speech the model
         // makes of it after the audio it follows: speech.cpp measured a paragraph's later sentences run past it and its
-        // last go unspoken (CER 1.76% against 0.26%, v5-Small, 2026-12). The frames the predictor gives the two texts
-        // joined, less those of the original text alone, are speech.cpp's length, which lost no sentence.
-        if (continuation) predicted -= Duration::sum(duration_->token_frames(before, before_state, summary, c.caption, c.style));
+        // last go unspoken (CER 1.76% against 0.26%, v5-Small, 2026-12). Its length is the frames the predictor gives
+        // the two texts joined, less those of the original text alone. That collapses where the two texts' speech nears
+        // the predictor's 60 s: after 55 s of speech it gave 99 and 141 frames where the texts alone took 123 and 187,
+        // and the CER rose to 53.9% from their 6.4% (v5-Small-MF, int8, 2026-12-16). The longer of the two is kept.
+        if (continuation) {
+            const float joined = predicted - Duration::sum(duration_->token_frames(before, before_state, summary, c.caption, c.style));
+            predicted = std::max(joined, Duration::sum(duration_->token_frames(own, own_state, summary, c.caption, c.style)));
+        }
     }
     const Length length = duration_->length(r.length, predicted, continuation);
     if (low_memory_) {

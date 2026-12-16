@@ -4,10 +4,12 @@
 // from the dump's text state, that condition (or the null speaker) and the voice caption's and style's states, tags and
 // spans included, against the official's and the length the official run sampled. The runtime predicts a
 // continuation's length from its text alone, whose state the dump does not hold, so ours encodes it from the official
-// ids; the length irodori-cpu gives a continuation, the joined texts' less the original's, is printed beside it.
+// ids; the length irodori-cpu gives a continuation, the joined texts' less the original's or that text's alone, the
+// longer, is printed beside it.
 //
 // usage: voice-check <model.gguf> <dump dir>...
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -92,7 +94,8 @@ int main(int argc, char ** argv) {
                 const std::vector<int32_t> before = text.tokens(meta.text("original_text"));
                 const float context = Duration::sum(duration.token_frames(joined, read_npy(dir + "/text_state.npy").data, summary, caption, style)) -
                                       Duration::sum(duration.token_frames(before, text.encode(before), summary, caption, style));
-                std::printf("  the joined texts' frames less the original text's: %.4f, %d frames\n", context, duration.length(o, context, true).frames);
+                std::printf("  the joined texts' frames less the original text's: %.4f, %d frames; irodori-cpu keeps %d\n", context,
+                            duration.length(o, context, true).frames, duration.length(o, std::max(context, sum), true).frames);
             }
             // The speaker condition's rounding moves the sum by a tenth of a frame, which may cross a rounding; a wrong
             // rate of a scope or frames of a span move a token's frames by far more.
