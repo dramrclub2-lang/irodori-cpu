@@ -19,6 +19,7 @@
 #include "audio/aac.h"
 #include "audio/fft.h"
 #include "audio/mp3-huffman.h"
+#include "audio/mp3-tables.h"
 #include "audio/mp3.h"
 #include "resample.h"
 #include "wav.h"
@@ -116,15 +117,60 @@ std::string encode_with_chunk(const std::vector<float> & x, int sr, int br, size
     return out;
 }
 
+bool valid_mp3_frames(const std::string & data, int bitrate, size_t samples) {
+    const size_t frame_size = 144000 * bitrate / kRate;
+    if (data.size() % frame_size || data.size() / frame_size * 1152 < samples) return false;
+    size_t slots = 0, used = 0;
+    for (size_t pos = 0; pos < data.size(); pos += frame_size) {
+        const auto * frame = reinterpret_cast<const unsigned char *>(data.data() + pos);
+        if (frame[0] != 0xff || (frame[1] & 0xfe) != 0xfa || (frame[2] & 0x0e) != 0x04 || (frame[3] >> 6) != 3)
+            return false;
+        const int index = frame[2] >> 4;
+        if (index == 15 || mp3::kBitrates[index] != bitrate) return false;
+        const size_t header = (frame[1] & 1) ? 4 : 6;
+        const auto * side = frame + header;
+        auto bits = [&](int start, int count) {
+            size_t result = 0;
+            for (int i = start; i < start + count; ++i) result = 2 * result + ((side[i / 8] >> (7 - i % 8)) & 1);
+            return result;
+        };
+        // main_data_begin counts bytes backwards through the audio slots.
+        // Neither granule may reuse previous audio or borrow from a future frame.
+        const size_t back = bits(0, 9) * 8;
+        if (back > slots - used) return false;
+        used = slots - back + bits(18, 12) + bits(18 + 59, 12);
+        slots += (frame_size - header - 17) * 8;
+        if (used > slots) return false;
+    }
+    return true;
+}
+
+bool check_mp3_stream(const std::vector<float> & sig) {
+    for (int br : {64, 96, 128}) {
+        const auto whole = encode_with_chunk<Mp3Encoder>(sig, kRate, br, sig.size());
+        if (!valid_mp3_frames(whole, br, sig.size())) {
+            std::printf("MP3 %dk invalid frame or reservoir offset  FAIL\n", br);
+            return false;
+        }
+        for (size_t ch : {1ul, 7ul, 1152ul, 4096ul}) {
+            if (encode_with_chunk<Mp3Encoder>(sig, kRate, br, ch) != whole) {
+                std::printf("MP3 %dk chunk=%zu differs from whole write  FAIL\n", br, ch);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool check_chunk_invariance(const std::vector<float> & sig) {
-    bool ok = true;
-    const std::string mp3_whole = encode_with_chunk<Mp3Encoder>(sig, kRate, Mp3Encoder::kDefaultBitrateKbps, sig.size());
+    bool ok = check_mp3_stream(sig);
+    for (size_t n : {1ul, 575ul, 576ul, 577ul, 1151ul, 1152ul, 1153ul}) {
+        std::vector<float> burst(n);
+        burst.back() = 0.5f;
+        ok = check_mp3_stream(burst) && ok;
+    }
     const std::string aac_whole = encode_with_chunk<AacEncoder>(sig, kRate, AacEncoder::kDefaultBitrateKbps, sig.size());
     for (size_t ch : {1ul, 7ul, 1152ul, 4096ul}) {
-        if (encode_with_chunk<Mp3Encoder>(sig, kRate, Mp3Encoder::kDefaultBitrateKbps, ch) != mp3_whole) {
-            std::printf("MP3 chunk=%zu differs from whole write  FAIL\n", ch);
-            ok = false;
-        }
         if (encode_with_chunk<AacEncoder>(sig, kRate, AacEncoder::kDefaultBitrateKbps, ch) != aac_whole) {
             std::printf("AAC chunk=%zu differs from whole write  FAIL\n", ch);
             ok = false;
