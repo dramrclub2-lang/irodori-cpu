@@ -14,8 +14,8 @@ constexpr double kPi = 3.14159265358979323846;
 Filterbank::Filterbank() {
     for (int k = 0; k < 16; k++) {
         for (int d = 0; d < 16; d++) {
-            dct_even_[k][d] = static_cast<float>(std::cos((2 * k + 1) * (2 * d) * kPi / 64.0));
-            dct_odd_[k][d] = static_cast<float>(std::cos((2 * k + 1) * (2 * d + 1) * kPi / 64.0));
+            dct_even_[d][k] = static_cast<float>(std::cos((2 * k + 1) * (2 * d) * kPi / 64.0));
+            dct_odd_[d][k] = static_cast<float>(std::cos((2 * k + 1) * (2 * d + 1) * kPi / 64.0));
         }
     }
 
@@ -40,7 +40,7 @@ Filterbank::Filterbank() {
     // Forward MDCT basis scaled by 4/N (1/9 for N=36, 1/3 for N=12) to match the unnormalized Layer III IMDCT.
     for (int k = 0; k < 18; k++) {
         for (int i = 0; i < 36; i++) {
-            mdct36_[k][i] = static_cast<float>((1.0 / 9.0) * std::cos(kPi / 72.0 * (2 * i + 1 + 18) * (2 * k + 1)));
+            mdct36_[i][k] = static_cast<float>((1.0 / 9.0) * std::cos(kPi / 72.0 * (2 * i + 1 + 18) * (2 * k + 1)));
         }
     }
     for (int k = 0; k < 6; k++) {
@@ -63,14 +63,11 @@ void Filterbank::polyphase_step(const float * pcm32, float * sb32) {
         fifo_[(fifo_off_ + 31 - j) & 511] = pcm32[j];
     }
 
-    float y[64];
-    for (int i = 0; i < 64; i++) {
-        float sum = 0.0f;
-        for (int j = 0; j < 8; j++) {
-            const int idx = i + 64 * j;
-            sum += kAnalysisWindow[idx] * fifo_[(fifo_off_ + idx) & 511];
-        }
-        y[i] = sum;
+    // fifo_off_ moves by 32, so a run of 32 never wraps.
+    float y[64]{};
+    for (int tap = 0; tap < 512; tap += 32) {
+        const float * x = fifo_ + ((fifo_off_ + tap) & 511);
+        for (int i = 0; i < 32; ++i) y[(tap & 32) + i] += kAnalysisWindow[tap + i] * x[i];
     }
 
     // Fold 64-point cos((2k+1)*(i-16)*pi/64) into 32-point DCT-III inputs u[0..31].
@@ -80,14 +77,16 @@ void Filterbank::polyphase_step(const float * pcm32, float * sb32) {
     u[16] = y[0] + y[32];
     for (int d = 17; d < 32; d++) u[d] = y[16 + d] - y[80 - d];
 
-    for (int k = 0; k < 16; k++) {
-        float even = 0.0f, odd = 0.0f;
-        for (int d = 0; d < 16; d++) {
-            even += dct_even_[k][d] * u[2 * d];
-            odd += dct_odd_[k][d] * u[2 * d + 1];
+    float even[16]{}, odd[16]{};
+    for (int d = 0; d < 16; ++d) {
+        for (int k = 0; k < 16; ++k) {
+            even[k] += dct_even_[d][k] * u[2 * d];
+            odd[k] += dct_odd_[d][k] * u[2 * d + 1];
         }
-        sb32[k] = even + odd;
-        sb32[31 - k] = even - odd;
+    }
+    for (int k = 0; k < 16; ++k) {
+        sb32[k] = even[k] + odd[k];
+        sb32[31 - k] = even[k] - odd[k];
     }
 }
 
@@ -139,12 +138,11 @@ void Filterbank::analyze(const float * pcm, int block_type, int sr_index, float 
         for (int i = 0; i < 18; i++) z[18 + i] = cur_sb[sb][i] * w[18 + i];
         std::memcpy(prev_sb_[sb], cur_sb[sb], 18 * sizeof(float));
 
-        float * dst = xr + sb * 18;
-        for (int k = 0; k < 18; k++) {
-            float s = 0.0f;
-            for (int i = 0; i < 36; i++) s += mdct36_[k][i] * z[i];
-            dst[k] = s;
+        float sum[18]{};
+        for (int i = 0; i < 36; ++i) {
+            for (int k = 0; k < 18; ++k) sum[k] += mdct36_[i][k] * z[i];
         }
+        std::memcpy(xr + sb * 18, sum, sizeof(sum));
     }
 
     // Encoder alias reduction cancels the PQMF overlap before quantization; the decoder inverts it.

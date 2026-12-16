@@ -10,24 +10,8 @@ namespace irodori::audio::mp3 {
 
 namespace {
 
-constexpr int kMaxQuant = 8191;
-constexpr int kMaxPart23Bits = 4095;  // 12-bit part2_3_length field limit
-constexpr float kQuantOffset = 0.4054f;
-
-// 2^(step * -3/16) for step in [-256..+255].
-float quant_mult(int step_q) {
-    static const auto tbl = [] {
-        struct T { float v[512]; };
-        T t{};
-        for (int i = 0; i < 512; i++) t.v[i] = std::pow(2.0f, -0.1875f * static_cast<float>(i - 256));
-        return t;
-    }();
-    if (step_q >= -256 && step_q < 256) return tbl.v[step_q + 256];
-    return std::pow(2.0f, -0.1875f * static_cast<float>(step_q));
-}
-
 int lowpass_line(int sample_rate, int bitrate_kbps, int total_lines) {
-    float cutoff_hz = 20500.0f;
+    float cutoff_hz;
     if (bitrate_kbps <= 32) cutoff_hz = 9500.0f;
     else if (bitrate_kbps <= 40) cutoff_hz = 11000.0f;
     else if (bitrate_kbps <= 48) cutoff_hz = 12500.0f;
@@ -42,110 +26,70 @@ int lowpass_line(int sample_rate, int bitrate_kbps, int total_lines) {
     return std::clamp(line, 16, total_lines);
 }
 
-// Compute per-line shift_q (amount subtracted from global_gain - 210) for current scalefactors.
-void build_line_shifts(const GranuleData & gr, int sr_index, int shift_q[kSamplesPerGranule]) {
-    const int sf_step = 2 * (1 + gr.scalefac_scale);
-    if (gr.block_type == kBlockShort) {
-        const int * sfb = kSfbShort[sr_index];
-        int idx = 0;
-        for (int s = 0; s < kSfbShortMax; s++) {
-            const int w_len = sfb[s + 1] - sfb[s];
-            for (int w = 0; w < 3; w++) {
-                const int sf = (s < 12) ? gr.scalefac_s[s][w] : 0;
-                const int sh = 8 * gr.subblock_gain[w] + sf_step * sf;
-                for (int j = 0; j < w_len; j++) shift_q[idx++] = sh;
-            }
-        }
-    } else {
-        const int * sfb = kSfbLong[sr_index];
-        for (int s = 0; s < kSfbLongMax; s++) {
-            const int sf = (s < 21) ? (gr.scalefac_l[s] + (gr.preflag ? kPretab[s] : 0)) : 0;
-            const int sh = sf_step * sf;
-            for (int i = sfb[s]; i < sfb[s + 1]; i++) shift_q[i] = sh;
+void apply_lowpass(float * xr, int block_type, int sr_index, int bitrate_kbps) {
+    const int rate = kSampleRates[sr_index];
+    if (block_type != kBlockShort) {
+        const int cut = lowpass_line(rate, bitrate_kbps, kSamplesPerGranule);
+        std::fill(xr + cut, xr + kSamplesPerGranule, 0.0f);
+        return;
+    }
+
+    const int cut = lowpass_line(rate, bitrate_kbps, kSamplesPerGranule / 3);
+    const int * bands = kSfbShort[sr_index];
+    for (int s = 0; s < kSfbShortMax; ++s) {
+        const int width = bands[s + 1] - bands[s];
+        const int keep = std::clamp(cut - bands[s], 0, width);
+        for (int w = 0; w < 3; ++w) {
+            float * window = xr + 3 * bands[s] + w * width;
+            std::fill(window + keep, window + width, 0.0f);
         }
     }
 }
 
-void quantize_lines(const float * xr_abs,
-                    const float * xr34,
-                    const int * xr_sign,
-                    const int * shift_q,
-                    int global_gain,
-                    int * ix) {
-    const int base = global_gain - 210;
-    for (int i = 0; i < kSamplesPerGranule; i++) {
-        if (xr_abs[i] == 0.0f) {
-            ix[i] = 0;
-            continue;
-        }
-        const float scaled = xr34[i] * quant_mult(base - shift_q[i]);
-        const int q = static_cast<int>(scaled + (scaled >= 1 ? 0.48f : kQuantOffset));
-        ix[i] = xr_sign[i] ? -q : q;
+float prepare(const float * xr, int sr_index, const GranuleData & gr, float * scaled) {
+    for (int i = 0; i < kSamplesPerGranule; ++i) {
+        const float x = std::fabs(xr[i]);
+        scaled[i] = std::sqrt(x * std::sqrt(x));
     }
-}
 
-int min_valid_global_gain(const float * xr34, const int * shift_q) {
-    // Require xr34[i] * 2^(-3/16 * (g - 210 - shift_q[i])) + 0.4054 < kMaxQuant + 1.
-    const float limit = static_cast<float>(kMaxQuant) + 0.5f - kQuantOffset;
-    int min_g = 0;
-    for (int i = 0; i < kSamplesPerGranule; i++) {
-        if (xr34[i] <= 0.0f) continue;
-        const float ratio = xr34[i] / limit;
-        if (ratio > 0.0f) {
-            const int need = static_cast<int>(std::ceil(std::log2(ratio) / 0.1875f)) + 210 + shift_q[i];
-            if (need > min_g) min_g = need;
+    if (gr.block_type == kBlockNormal) {
+        const int * bands = kSfbLong[sr_index];
+        for (int s = 0; s < kSfbLongMax - 1; ++s) {
+            const int sf = gr.scalefac_l[s];
+            if (sf == 0) continue;
+            const float weight = std::exp2(0.375f * (1 + gr.scalefac_scale) * sf);
+            for (int i = bands[s]; i < bands[s + 1]; ++i) scaled[i] *= weight;
         }
     }
-    return std::clamp(min_g, 0, 255);
+    return *std::max_element(scaled, scaled + kSamplesPerGranule);
 }
 
-// Find smallest global_gain in [min_g, 255] whose Huffman bits <= bit_limit.
-bool inner_loop(const float * xr_abs,
-                const float * xr34,
-                const int * xr_sign,
-                const int * shift_q,
-                int block_type,
-                int sr_index,
-                int bit_limit,
-                int & global_gain,
-                int * ix,
-                HuffChoice & huff) {
-    const int min_g = min_valid_global_gain(xr34, shift_q);
-    int lo = min_g;
-    int hi = 255;
-
-    // Fast path: check if min_g already fits.
-    quantize_lines(xr_abs, xr34, xr_sign, shift_q, lo, ix);
-    huff = choose_huffman(ix, block_type, sr_index);
-    if (huff.bits <= bit_limit) {
-        global_gain = lo;
-        return true;
-    }
-
-    // Binary search for smallest g in [lo + 1, hi] that fits bit_limit.
-    int best_g = -1;
-    HuffChoice best_huff;
-    int best_ix[kSamplesPerGranule];
-    lo++;
+void fit_gain(const float * scaled, float peak, int sr_index, int limit, GranuleData & gr) {
+    // Moving up 75 gain steps takes even a magnitude of 8191
+    // below the first decision boundary (0.5 raised to the power 3/4).
+    const int first = 210 + static_cast<int>(std::ceil(std::log2(peak / 8191.0f) * (16.0f / 3)));
+    int lo = std::clamp(first, 0, 255);
+    int hi = std::min(255, lo + 75);
+    int ix[kSamplesPerGranule];
     while (lo <= hi) {
-        const int mid = (lo + hi) / 2;
-        quantize_lines(xr_abs, xr34, xr_sign, shift_q, mid, ix);
-        const HuffChoice cand = choose_huffman(ix, block_type, sr_index);
-        if (cand.bits <= bit_limit) {
-            best_g = mid;
-            best_huff = cand;
-            std::memcpy(best_ix, ix, sizeof(best_ix));
-            hi = mid - 1;
+        const int gain = (lo + hi) / 2;
+        const float mult = std::exp2((210 - gain) * 0.1875f);
+        for (int i = 0; i < kSamplesPerGranule; ++i) {
+            const float x = scaled[i] * mult;
+            // Above the zero-to-one boundary, the midpoints in the
+            // reconstructed (4/3 power) domain approach half integers.
+            ix[i] = static_cast<int>(x + (x >= 1 ? 0.48f : 0.4054f));
+        }
+        const HuffChoice choice = choose_huffman(ix, gr.block_type, sr_index);
+        if (choice.bits <= limit) {
+            gr.global_gain = gain;
+            gr.huff = choice;
+            std::memcpy(gr.ix, ix, sizeof(ix));
+            hi = gain - 1;
         } else {
-            lo = mid + 1;
+            lo = gain + 1;
         }
     }
-
-    if (best_g < 0) return false;
-    global_gain = best_g;
-    huff = best_huff;
-    std::memcpy(ix, best_ix, sizeof(best_ix));
-    return true;
 }
 
 }  // namespace
@@ -153,55 +97,24 @@ bool inner_loop(const float * xr_abs,
 void quantize_granule(const float * xr_in, int block_type, int sr_index, int bitrate_kbps, int budget, GranuleData & gr) {
     gr = GranuleData{};
     gr.block_type = block_type;
-
-    const int sr = kSampleRates[sr_index];
     float xr[kSamplesPerGranule];
     std::memcpy(xr, xr_in, sizeof(xr));
-
-    // Apply gentle lowpass cutoff so low bitrates focus bits on speech bandwidth.
-    if (block_type == kBlockShort) {
-        const int cut = lowpass_line(sr, bitrate_kbps, 192);
-        const int * sfb = kSfbShort[sr_index];
-        int idx = 0;
-        for (int s = 0; s < kSfbShortMax; s++) {
-            for (int w = 0; w < 3; w++) {
-                for (int j = sfb[s]; j < sfb[s + 1]; j++) {
-                    if (j >= cut) xr[idx] = 0.0f;
-                    idx++;
-                }
-            }
-        }
-    } else {
-        const int cut = lowpass_line(sr, bitrate_kbps, kSamplesPerGranule);
-        for (int i = cut; i < kSamplesPerGranule; i++) xr[i] = 0.0f;
-    }
-
-    float xr_abs[kSamplesPerGranule];
-    float xr34[kSamplesPerGranule];
-    int xr_sign[kSamplesPerGranule];
-    float max_xr = 0.0f;
-    for (int i = 0; i < kSamplesPerGranule; i++) {
-        xr_sign[i] = xr[i] < 0.0f ? 1 : 0;
-        xr_abs[i] = std::fabs(xr[i]);
-        max_xr = std::max(max_xr, xr_abs[i]);
-        xr34[i] = xr_abs[i] > 0.0f ? std::pow(xr_abs[i], 0.75f) : 0.0f;
-    }
-
-    if (max_xr < 1e-10f) {
-        gr.huff = choose_huffman(gr.ix, block_type, sr_index);
-        return;
-    }
-
-    budget = std::clamp(budget, 0, kMaxPart23Bits);
+    apply_lowpass(xr, block_type, sr_index, bitrate_kbps);
+    budget = std::clamp(budget, 0, 4095);
     shape_noise(xr, sr_index, bitrate_kbps, gr);
     if (compute_part2_bits(gr) > budget) {
         gr = GranuleData{};
         gr.block_type = block_type;
     }
-    int shift_q[kSamplesPerGranule];
-    build_line_shifts(gr, sr_index, shift_q);
-    inner_loop(xr_abs, xr34, xr_sign, shift_q, block_type, sr_index, budget - gr.part2_bits,
-               gr.global_gain, gr.ix, gr.huff);
+
+    float scaled[kSamplesPerGranule];
+    const float peak = prepare(xr, sr_index, gr, scaled);
+    if (peak > 1e-10f) {
+        fit_gain(scaled, peak, sr_index, budget - gr.part2_bits, gr);
+        for (int i = 0; i < kSamplesPerGranule; ++i) {
+            if (xr[i] < 0) gr.ix[i] = -gr.ix[i];
+        }
+    }
     gr.part2_3_length = gr.part2_bits + gr.huff.bits;
 }
 

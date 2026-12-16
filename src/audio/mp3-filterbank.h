@@ -24,7 +24,7 @@ private:
     float dct_odd_[16][16]{};
     float win_[4][36]{};
     float win_short_[12]{};
-    float mdct36_[18][36]{};
+    float mdct36_[36][18]{};
     float mdct12_[6][12]{};
     float alias_cs_[8]{};
     float alias_ca_[8]{};
