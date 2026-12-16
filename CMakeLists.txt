@@ -151,7 +151,7 @@ add_library(irodori-release STATIC tools/release.cpp tools/signature.cpp tools/p
 target_include_directories(irodori-release PUBLIC tools)
 target_compile_options(irodori-release PRIVATE -Wall -Wextra)
 
-add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/models.cpp tools/voice.cpp tools/update.cpp
+add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/worker.cpp tools/models.cpp tools/voice.cpp tools/update.cpp
     tools/http.cpp tools/server.cpp tools/speech-output.cpp)
 target_include_directories(irodori-cpu PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(irodori-cpu PRIVATE irodori irodori-release)
