@@ -491,6 +491,22 @@ same rows, each run once; the CER on two more, the audio of #7 and #9 having mov
 `bench/readme-numbers.py` on the second machine right after gave int8 9.328, 1.309 and 2.870 (40 and 16 steps computed
 from 8) and 6.670 under the quota, bf16 5.299, 0.721, 1.590 and 3.934.
 
+0.1.8's table, on a47a094 (2026-12-16, booted 2026-12-15 19:58 UTC, steal 0%), `bench/readme-numbers.py` with `--cer`,
+each run once, the 40 and 16 steps computed from a run of 8, every part of `--precision` at its default:
+
+| Run | f32 | bf16 | int8 |
+|---|---|---|---|
+| v5-Small-MF, 4 steps, 4 threads | 3.553 | 6.446 | 11.032 |
+| v5-Small, 40 steps, 4 threads | 0.404 | 0.739 | 1.310 |
+| v5-Small, 16 steps, 4 threads | 0.919 | 1.682 | 2.964 |
+| v5-Small-MF under `CPUQuota=150%`, 2 threads | 2.605 | 4.697 | 7.733 |
+| CER, v5-Small-MF / v5-Small | 1.74 / 1.00% | 1.82 / 1.00% | 1.66 / 0.91% |
+| Peak memory, v5-Small-MF, 4 threads / under the quota | 1,723 / 1,702 MiB | 1,585 / 1,562 MiB | 918 / 897 MiB |
+
+The CER is of seeds 1 and 2 (40 takes), where one error moves it by 0.08 points. int8 on v5-Small-MF gave 1.66% here
+where 0.1.6 gave 1.33%; over 160 takes the DFT conv1 made 81 errors where the direct one made 83 (The codec's conv1
+through DFTs, below), and over seeds 1 to 14 this build gave 1.92% (The parts of `--precision`, below).
+
 Against the peak of the instruction each precision runs on (`bench/share.py`), the sampling's products ran at 78 to
 81% of the float32 FMA's at f32, 61 to 66% of vdpbf16ps's at bf16 and 43 to 46% of vpdpbusd's at int8, and the
 codec's at 66%, 43% and 29%: int8 pays a scale and a conversion per block of 32 inputs, its tiles keep 6 rows, and each
