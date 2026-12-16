@@ -163,7 +163,7 @@ void term_rows(const Term & term, int64_t r0, int64_t nr, int64_t bytes, const v
 inline int64_t output_tiles(const Packed & w) { return w.format == Format::Int8 ? tiles8(w.out) : tiles(w.out); }
 
 using Rows = void(const Product &, int64_t, int64_t, int64_t, int64_t, const void *, const float *);
-Rows run_vnni, run_bf16, run_skx_int8, run_skx_bf16;
+Rows run_amx, run_vnni, run_bf16, run_skx_int8, run_skx_bf16;
 
 struct Products {
     Rows * int8;

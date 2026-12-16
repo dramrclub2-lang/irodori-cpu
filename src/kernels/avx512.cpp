@@ -359,6 +359,14 @@ constexpr Products native{run_vnni, run_bf16}, skx{run_skx_int8, run_skx_bf16}, 
 
 }  // namespace
 
+#if defined(__linux__)
+const Kernels & amx_kernels() {
+    static constexpr Products amx{run_amx, run_amx};
+    static const Kernels k = family<amx>("amx", avx512::native_attention);
+    return k;
+}
+#endif
+
 const Kernels & avx512_kernels() {
     static const Kernels k = family<native>("avx512", avx512::native_attention);
     return k;

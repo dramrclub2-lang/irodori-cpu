@@ -6,9 +6,23 @@
 #include "kernels.h"
 #include "parallel.h"
 
+#if defined(__x86_64__) && defined(__linux__)
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <cpuid.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include "parallel.h"
+#endif
+
 namespace irodori {
 
 #if defined(__x86_64__)
+#if defined(__linux__)
+const Kernels & amx_kernels();
+#endif
 const Kernels & avx512_kernels();
 const Kernels & avx512_skx_kernels();
 const Kernels & avx512_vnni_kernels();
@@ -122,6 +136,42 @@ Fit avx512_fit(const Precisions & p, std::string & note) {
     }
     return Fit::Runs;
 }
+
+#if defined(__linux__)
+int request_tiles() {
+    constexpr int request = 0x1023, data = 18;  // ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA
+    thread_local bool granted = false;
+    if (!granted && syscall(SYS_arch_prctl, request, data) != 0) return errno;
+    granted = true;
+    return 0;
+}
+
+Fit amx_fit(const Precisions & p, std::string & note) {
+    if (avx512_fit({Precision::Int8, Precision::BF16}, note) != Fit::Runs) return Fit::LacksSet;
+    unsigned a, b, c, d;
+    constexpr unsigned features = (1u << 24) | (1u << 25) | (1u << 22);
+    if (!__get_cpuid_count(7, 0, &a, &b, &c, &d) || (d & features) != features) {
+        note = "the CPU lacks AMX-TILE, AMX-INT8 or AMX-BF16";
+        return Fit::LacksSet;
+    }
+    std::atomic<int> error{request_tiles()};
+    if (!error && threads() > 1 && !in_parallel()) {
+        // Start the pool before checking it. parallel_for alone need not give every thread an iteration.
+        parallel_for(threads(), [](int64_t) {});
+        parallel_each([&](int64_t) {
+            if (int e = request_tiles()) error = e;
+        });
+    }
+    if (error) {
+        note = std::string("Linux refused ARCH_REQ_XCOMP_PERM for AMX tile data: ") + std::strerror(error);
+        return Fit::LacksPart;
+    }
+    note = "AVX-512 for f32, attention and conv_out";
+    if (p.dit == Precision::Int8 || p.codec == Precision::Int8) note += ", AMX-INT8 for int8";
+    if (p.dit == Precision::BF16 || p.codec == Precision::BF16) note += ", AMX-BF16 for bf16";
+    return Fit::Runs;
+}
+#endif
 #endif
 
 }  // namespace
@@ -129,6 +179,9 @@ Fit avx512_fit(const Precisions & p, std::string & note) {
 const std::vector<KernelSet> & kernel_sets() {
     static const std::vector<KernelSet> sets = {
 #if defined(__x86_64__)
+#if defined(__linux__)
+        {"amx", amx_fit, amx_kernels},
+#endif
         {"avx512", avx512_fit, avx512_kernels},
         {"avx512-vnni", avx512_vnni_fit, avx512_vnni_kernels},
         {"avx512-skx", avx512_skx_fit, avx512_skx_kernels},
@@ -168,7 +221,7 @@ Kernels select_kernels(const Precisions & p, const char ** why) {
             message = lacks_set.empty() ? "no kernels for this ISA yet, so the plain kernels run, far slower"
                                         : lacks_set + ", so the plain kernels run, far slower";
         } else {
-            message = note;
+            message = lacks_part.empty() ? note : lacks_part + ", using " + note;
         }
     }
     if (why) *why = message.c_str();
