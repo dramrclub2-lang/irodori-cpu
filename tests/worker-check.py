@@ -3,7 +3,8 @@
 Checks the worker's protocol beyond one request at a time. The chunks of the speech a synthesize continues, interleaved
 with other requests and broken in each way speech.cpp's worker refuses: every answer, and the audio say gives. Then
 --parallel: each request is answered once, with the same audio as the worker without it, and a short request sent
-after a long one ends first, since they are spoken at once."""
+after a long one ends first, since they are spoken at once. Then codec_decoder: each distilled decoder the file lists, or
+its refusal where the file holds none."""
 
 import base64
 import io
@@ -18,6 +19,8 @@ import wave
 
 
 TEXT, SEED = "はい", 3
+# A short request every model takes; a PDD model refuses --steps.
+FLAGS = ["--threads", "4", "--seconds", "0.51", "--keep-tail"]
 # The speech a continuation follows, and its words: 0.6 s of a tone at 24 kHz.
 PRECEDING, RATE = "こんにちは。", 24000
 
@@ -201,10 +204,52 @@ def parallel(exe, model):
     print("--parallel 2 --low-memory gave the same audio")
 
 
+def decoders(binary, model):
+    listed = json.loads(subprocess.run([binary, "options", model, "--json"], capture_output=True, check=True).stdout)["options"]
+    names = next((o["choices"] for o in listed if o["name"] == "codec_decoder"), [])
+
+    def answer(requests, *flags):
+        lines = "".join(json.dumps({"type": "synthesize", "text": TEXT, "voice": "none", "seed": SEED, **r}) + "\n" for r in requests)
+        result = subprocess.run([binary, "worker", model, *FLAGS, *flags], input=lines, capture_output=True, text=True, check=True)
+        audio, errors = {}, {}
+        for a in map(json.loads, result.stdout.splitlines()):
+            if a["type"] == "chunk":
+                audio[a["id"]] = audio.get(a["id"], b"") + base64.b64decode(a["pcm"])
+            elif a["type"] == "error":
+                errors[a["id"]] = (a["error"]["code"], a["error"]["option"])
+        return audio, errors
+
+    if not names:
+        assert answer([{"id": "x", "codec_decoder": "original"}]) == ({}, {"x": ("unsupported", "codec_decoder")})
+        print("codec_decoder is refused, as the file holds the codec's own decoder alone")
+        return
+    # Every decoder twice, the own one between the distilled ones, and a request that names none.
+    requests = [{"id": f"{i}-{name}", "codec_decoder": name} for i in range(2) for name in names]
+    requests += [{"id": "default"}, {"id": "x", "codec_decoder": "w1536-48k"}]
+    audio, errors = answer(requests)
+    assert errors == {"x": ("out_of_range", "codec_decoder")}, errors
+    own = audio["default"]
+    for name in names:
+        assert audio[f"0-{name}"] == audio[f"1-{name}"] and len(audio[f"0-{name}"]) == len(own), name
+    assert audio["0-" + names[0]] == own and len({audio["0-" + name] for name in names}) == len(names), "two decoders gave the same audio"
+    for flags in (["--parallel", "2"], ["--low-memory"], ["--parallel", "2", "--low-memory"]):
+        assert answer(requests, *flags) == (audio, errors), f"{flags} decoded otherwise"
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in names[1:]:
+            out = Path(tmp) / "say.wav"
+            subprocess.run([binary, "say", model, *FLAGS, "--text", TEXT, "--seed", str(SEED), "--codec-decoder", name, "-o", out], check=True)
+            assert frames(out) == audio["0-" + name], name
+            # As a worker's flag it is the default of every request.
+            assert answer([{"id": "default"}], "--codec-decoder", name)[0]["default"] == audio["0-" + name], name
+    print(f"codec_decoder {', '.join(names[1:])}: the own decoder's length and other audio, the same with --parallel 2, --low-memory and "
+          "say, and a name the file does not hold refused")
+
+
 def main():
     binary, model = sys.argv[1:3]
     chunks(binary, model)
     parallel(binary, model)
+    decoders(binary, model)
 
 
 if __name__ == "__main__":

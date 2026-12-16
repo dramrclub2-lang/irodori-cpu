@@ -292,9 +292,16 @@ def audio(port, reference, continuation):
         # A continuation's body holds its speech, over 64 KiB, and say speaks it as serve does.
         continued = success(get(original_audio=WAVE, original_text=PRECEDING, response_format="wav"), "audio/wav")
         assert continued == continuation and len(pcm(continued)) == len(raw) and pcm(continued) != raw
+        # The distilled decoders of the codec, where the model's file holds them, speak as long as the codec's own.
+        options = success(request(conn, "/v1/models/" + MF))["options"]
+        decoders = next((o["choices"] for o in options if o["name"] == "codec_decoder"), [])
+        for name in decoders[1:]:
+            other = pcm(success(get(codec_decoder=name, response_format="wav"), "audio/wav"))
+            assert len(other) == len(raw) and other != raw, name
+        error(get(codec_decoder="w1536-48k"), code="out_of_range" if decoders else "unsupported", param="codec_decoder")
         assert success(request(conn, "/health")) == {"status": "ok"}
-    print(f"Audio passed: say == WAV == PCM48 == decoded FLAC ({len(raw) // 2} samples), PCM24, SSE, both models, repeated sentences "
-          "and a continuation")
+    print(f"Audio passed: say == WAV == PCM48 == decoded FLAC ({len(raw) // 2} samples), PCM24, SSE, both models, repeated sentences, "
+          f"a continuation and {len(decoders[1:])} distilled decoders")
 
 
 def disconnect(port):
