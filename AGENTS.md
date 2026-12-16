@@ -659,6 +659,13 @@ d15f082's run of the same rows a few hours earlier gave f32 3.852 and 2.781 and 
 run alternately with 22da4d9 the two ran alike at f32 and bf16 (The distilled codec decoders, below), so the rows
 moved with the hour, not the code.
 
+The draft release of v0.2.0 (CI's archive of 76a4b65, built with GCC 11) against 0.1.7's release on the same machine,
+`bench/release-runs.py` pinned to two cores (`taskset -c 0,1`), 2 threads, v5-Small-MF's Q8_0 file in a voice file
+(142.6 s of speech), 3 rounds each alternately (2026-12-16 18:50 to 19:15 UTC, booted 06:59 UTC, steal 0%): at int8
+RTFx 8.560 to 11.186 (codec 10.36 to 6.75 s, the first audio 0.72 to 0.35 s, the peak 1,385 to 894 MiB), at f32 2.763
+to 3.574 (codec 33.07 to 21.59 s, the first audio 2.21 to 1.12 s, the peak 1,853 to 1,491 MiB); the rounds of each
+were within 0.5%. Its macOS archive ran on the M5 (`sme`), PDD4 with a voice caption and w384-48k among its requests.
+
 Against the peak of the instruction each precision runs on (`bench/share.py`), the sampling's products ran at 78 to
 81% of the float32 FMA's at f32, 61 to 66% of vdpbf16ps's at bf16 and 43 to 46% of vpdpbusd's at int8, and the
 codec's at 66%, 43% and 29%: int8 pays a scale and a conversion per block of 32 inputs, its tiles keep 6 rows, and each
