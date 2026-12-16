@@ -323,6 +323,19 @@ void find_envelope(const float * x, const std::array<Shape, subframes> & shapes,
         const double samples = 2 * subframe;
         return 0.5 * samples * std::log2(0.1 + energy_after(m, a) / samples);
     };
+    // No quantized filter for the first half can beat the unrestricted least-squares fit.
+    double floor = 0.5 * (2 * subframe) * std::log2(0.1);
+    double optimal[order];
+    if (solve(halves[0], 0, optimal)) {
+        double error = halves[0][0][0];
+        for (int i = 0; i < order; ++i) error -= optimal[i] * halves[0][i + 1][0];
+        if (error > 0) floor = subframe * std::log2(0.1 + error / (2 * subframe)) - 1e-5;
+    }
+    double previous = 1e30;
+    if (before) {
+        const Filter a = to_filter(*before);
+        if (steady(a)) previous = bits(halves[0], a);
+    }
     double least = 1e30;
     for (const Matrix * m : {&both, &halves[1]}) {
         if (m == &halves[1] && !before) break;
@@ -338,11 +351,14 @@ void find_envelope(const float * x, const std::array<Shape, subframes> & shapes,
                 if (!steady(second)) continue;
                 found = true;
                 const double after = bits(halves[1], second) + choices[i].bits;
+                if (after + floor >= least) continue;
                 for (int blend = before ? 0 : 4; blend <= 4; ++blend) {
-                    const Filter first = blend == 4 ? second : to_filter(blended(*before, choices[i].lsf, blend));
-                    if (blend < 4 && !steady(first)) continue;
-                    const double sum = after + bits(halves[0], first) + cost(interpolation, blend);
-                    if (sum < least) {
+                    const float rate = cost(interpolation, blend);
+                    if (after + floor + rate >= least) continue;
+                    const bool between = blend > 0 && blend < 4;
+                    const Filter first = between ? to_filter(blended(*before, choices[i].lsf, blend)) : second;
+                    const double sum = after + (blend ? bits(halves[0], first) : previous) + rate;
+                    if (sum < least && (!between || steady(first))) {
                         least = sum;
                         f.envelope = choices[i];
                         f.blend = blend;

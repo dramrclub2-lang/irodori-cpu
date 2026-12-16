@@ -191,29 +191,53 @@ bool to_lsf(const double * filter, Lsf & lsf) {
             }
             return x * b1 - b2 + 0.5 * poly[s][half];
         };
-        // The roots of the two take turns from 0 to pi.
+        // Bracket the roots in order, then bisect them together. When two share a cell, separate them first.
+        double high[order], low[order];
+        bool positive[order];
+        int cell[order];
         int found = 0;
         double from = 1, last = value(0, 1);
-        for (int i = 1; i <= grid;) {
-            const double now = value(found & 1, cosines[i]);
+        for (int i = 1; i <= grid && found < order;) {
+            const int s = found & 1;
+            const double now = value(s, cosines[i]);
             if ((last > 0) == (now > 0)) {
                 from = cosines[i++];
                 last = now;
                 continue;
             }
-            double high = from, low = cosines[i];
-            for (int j = 0; j < 16; ++j) {
-                const double middle = 0.5 * (high + low);
-                ((value(found & 1, middle) > 0) == (last > 0) ? high : low) = middle;
+            high[found] = from;
+            low[found] = cosines[i];
+            positive[found] = last > 0;
+            cell[found++] = i;
+            last = value(1 - s, from);
+            if ((last > 0) != (value(1 - s, cosines[i]) > 0)) {
+                double h = from, l = cosines[i];
+                for (int j = 0; j < 16; ++j) {
+                    const double middle = 0.5 * (h + l);
+                    ((value(s, middle) > 0) == positive[found - 1] ? h : l) = middle;
+                }
+                from = l;
+                last = value(1 - s, from);
             }
-            // The decoder's cosine is linear between its table's entries.
-            const double x = 4096 * low;
-            int at = 0;
-            while (at < 127 && cosine[at + 1] > x) ++at;
-            lsf[found] = std::clamp(int(256 * (at + (cosine[at] - x) / (cosine[at] - cosine[at + 1])) + 0.5), 0, 32767);
-            if (++found == order) return true;
-            from = low;
-            last = value(found & 1, from);
+        }
+        if (found == order) {
+            for (int j = 0; j < 16; ++j) {
+                for (int k = 0; k < order; ++k) {
+                    const double middle = 0.5 * (high[k] + low[k]);
+                    const bool left = (value(k & 1, middle) > 0) == positive[k];
+                    high[k] = left ? middle : high[k];
+                    low[k] = left ? low[k] : middle;
+                }
+            }
+            for (int k = 0; k < order; ++k) {
+                // The decoder's cosine is linear between its table's entries.
+                const double x = 4096 * low[k];
+                int at = (cell[k] - 1) / (grid / 128);
+                while (at && cosine[at] < x) --at;
+                while (at < 127 && cosine[at + 1] > x) ++at;
+                lsf[k] = std::clamp(int(256 * (at + (cosine[at] - x) / (cosine[at] - cosine[at + 1])) + 0.5), 0, 32767);
+            }
+            return true;
         }
         double chirp = 1 - 0.002 * (1 << std::min(round, 7)), power = chirp;
         for (double & v : a) {
