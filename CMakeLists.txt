@@ -34,6 +34,12 @@ add_library(irodori STATIC
     src/json.cpp
     src/stages.cpp
     src/wav.cpp
+    src/audio/opus.cpp
+    src/audio/opus-range.cpp
+    src/audio/opus-mdct.cpp
+    src/audio/opus-energy.cpp
+    src/audio/opus-allocation.cpp
+    src/audio/opus-pvq.cpp
     src/resample.cpp
     src/loudness.cpp
     src/encoder.cpp
