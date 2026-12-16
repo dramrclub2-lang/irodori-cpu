@@ -9,6 +9,7 @@ namespace irodori::audio {
 
 class OpusEncoder {
 public:
+    // Mono, 48000 Hz, 16 to 256 kbps before Ogg framing. Both calls append whole pages.
     explicit OpusEncoder(int sample_rate, int bitrate_kbps = 64);
     void write(const float * samples, size_t n, std::string & out);
     void finish(std::string & out);

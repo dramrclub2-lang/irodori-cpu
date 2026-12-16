@@ -77,7 +77,7 @@ Bits boosts(int budget, const Spectrum & spectrum) {
     double level[bands];
     for (int i = 0; i < bands; ++i) {
         const double omega = 3.141592653589793 * (edge[i] + edge[i + 1]) / 240;
-        const double emphasis = 1 + 0.85 * 0.85 - 1.7 * std::cos(omega);
+        const double emphasis = 1 + double(preemphasis) * preemphasis - 2 * preemphasis * std::cos(omega);
         const int n = 8 * width(i);
         const double energy = power(spectrum.data() + 8 * edge[i], n);
         level[i] = 0.5 * std::log2(1e-20 + energy / (n * emphasis));
@@ -151,7 +151,7 @@ Allocation allocate(Range & range, bool short_blocks, const Spectrum & spectrum)
     range.symbol(41, 46, 128);  // Trim 5.
 
     // Reserve an eighth bit, the skip decision and the short blocks' anti-collapse bit.
-    int budget = range.capacity() - range.used() - 1 - 8 - (short_blocks ? 8 : 0);
+    const int budget = range.capacity() - range.used() - 1 - 8 - (short_blocks ? 8 : 0);
     Bits amounts;
     int unused = interpolate(budget, boost, amounts);
     Allocation a;

@@ -7,6 +7,7 @@
 namespace irodori::audio::celt {
 
 constexpr int frame = 960, overlap = 120, bands = 21;
+constexpr float preemphasis = 27853.0f / 32768;
 // RFC 6716, Table 55. A 20 ms band contains eight times the bins at 2.5 ms.
 constexpr int edge[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 34, 40, 48, 60, 78, 100};
 constexpr int width(int i) { return edge[i + 1] - edge[i]; }
@@ -17,6 +18,7 @@ using Energies = std::array<float, bands>;
 using Bits = std::array<int, bands>;
 
 struct Allocation {
+    // Fine energies use whole raw bits. The shapes and balance use eighths.
     Bits fine{}, shape{}, priority{};
     int coded = bands, balance = 0;
 };

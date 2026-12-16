@@ -2,6 +2,7 @@
 #include "opus-celt.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace irodori::audio {
@@ -86,9 +87,10 @@ void OpusEncoder::packet(int padding, bool last, std::string & out) {
         lacing_ += char(payload_.size());
         page(2, 0, out);
 
+        constexpr char vendor[] = "irodori-cpu";
         payload_ = "OpusTags";
-        append(payload_, 11, 4);
-        payload_ += "irodori-cpu";
+        append(payload_, sizeof(vendor) - 1, 4);
+        payload_ += vendor;
         append(payload_, 0, 4);
         lacing_ += char(payload_.size());
         page(0, 0, out);
@@ -111,8 +113,10 @@ void OpusEncoder::write(const float * samples, size_t n, std::string & out) {
     while (n) {
         const size_t take = std::min(n, size_t(frame - filled_));
         for (size_t i = 0; i < take; ++i) {
-            input_[overlap + filled_++] = samples[i] - 0.850006103515625f * previous_;
-            previous_ = samples[i];
+            if (!std::isfinite(samples[i])) throw std::invalid_argument("non-finite Opus input sample");
+            const float sample = std::clamp(samples[i], -1.0f, 1.0f);
+            input_[overlap + filled_++] = sample - preemphasis * previous_;
+            previous_ = sample;
         }
         n -= take;
         samples += take;
@@ -126,7 +130,7 @@ void OpusEncoder::finish(std::string & out) {
     finished_ = true;
     int remaining = filled_ + overlap;
     std::fill(input_.begin() + overlap + filled_, input_.end(), 0);
-    input_[overlap + filled_] = -0.850006103515625f * previous_;
+    input_[overlap + filled_] = -preemphasis * previous_;
     if (remaining > frame) {
         packet(0, false, out);
         remaining -= frame;
