@@ -1,0 +1,90 @@
+// The int8 tile of the dotprod set (Cortex-A76, Neoverse N1, Apple M1): sdot sums four inputs of a channel at once, 6
+// output rows by 16 channels, 24 accumulators beside four weight vectors and a broadcast input.
+
+#include <arm_neon.h>
+
+#include "neon-block.h"
+
+#if defined(__clang__)
+#define UNROLL _Pragma("unroll")
+#else
+#define UNROLL _Pragma("GCC unroll 16")
+#endif
+
+namespace irodori::neon {
+
+void run_dotprod_int8(const Block & b);
+void dot_dotprod_int8(const int8_t * const * x, int n, const int8_t * w, int64_t in, int32_t * sums);
+
+namespace {
+
+constexpr int64_t kRows = 6, kCols = 16;
+
+template <int R> void tile(const Block & b, int j, int64_t r0, int64_t t) {
+    const int64_t cols = b.cols - t * kCols < kCols ? b.cols - t * kCols : kCols, in = (b.in + 3) / 4 * 4;
+    const int8_t * w = static_cast<const int8_t *>(b.w[j]) + t * in * kCols;
+    const int8_t * x[R];
+    int32x4_t acc[R][4];
+    UNROLL for (int r = 0; r < R; r++) {
+        x[r] = static_cast<const int8_t *>(b.x[j][r0 + r]);
+        UNROLL for (int c = 0; c < 4; c++) acc[r][c] = vdupq_n_s32(0);
+    }
+    for (int64_t i = 0; i < in; i += 4) {
+        int8x16_t wv[4];
+        UNROLL for (int c = 0; c < 4; c++) wv[c] = vld1q_s8(w + i * kCols + 16 * c);
+        UNROLL for (int r = 0; r < R; r++) {
+            const int8x16_t four = vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t *>(x[r] + i)));
+            UNROLL for (int c = 0; c < 4; c++) acc[r][c] = vdotq_s32(acc[r][c], wv[c], four);
+        }
+    }
+    UNROLL for (int r = 0; r < R; r++) {
+        float * y = b.y + (r0 + r) * b.y_stride + t * kCols;
+        float part[kCols];
+        const float * base = b.bias + t * kCols;
+        if (j > 0) {
+            base = y;
+            if (cols < kCols) {
+                for (int64_t c = 0; c < kCols; c++) part[c] = c < cols ? y[c] : 0.0f;
+                base = part;
+            }
+        }
+        float * to = cols < kCols ? part : y;
+        UNROLL for (int c = 0; c < 4; c++) {
+            const float32x4_t scale = vmulq_n_f32(vld1q_f32(b.w_scales[j] + t * kCols + 4 * c), b.x_scales[j][r0 + r]);
+            vst1q_f32(to + 4 * c, vfmaq_f32(vld1q_f32(base + 4 * c), vcvtq_f32_s32(acc[r][c]), scale));
+        }
+        if (cols < kCols) {
+            for (int64_t c = 0; c < cols; c++) y[c] = part[c];
+        }
+    }
+}
+
+}  // namespace
+
+void run_dotprod_int8(const Block & b) {
+    // A tap's panel stays in the cache over the block's rows.
+    for (int64_t t = 0; t * kCols < b.cols; t++) {
+        for (int j = 0; j < b.terms; j++) {
+            int64_t r = 0;
+            for (; r + kRows <= b.rows; r += kRows) tile<kRows>(b, j, r, t);
+            switch (b.rows - r) {
+                case 1: tile<1>(b, j, r, t); break;
+                case 2: tile<2>(b, j, r, t); break;
+                case 3: tile<3>(b, j, r, t); break;
+                case 4: tile<4>(b, j, r, t); break;
+                case 5: tile<5>(b, j, r, t); break;
+                default: break;
+            }
+        }
+    }
+}
+
+void dot_dotprod_int8(const int8_t * const * x, int n, const int8_t * w, int64_t in, int32_t * sums) {
+    for (int r = 0; r < n; r++) {
+        int32x4_t acc = vdupq_n_s32(0);
+        for (int64_t i = 0; i < in; i += 16) acc = vdotq_s32(acc, vld1q_s8(x[r] + i), vld1q_s8(w + i));
+        sums[r] = vaddvq_s32(acc);
+    }
+}
+
+}  // namespace irodori::neon

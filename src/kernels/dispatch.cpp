@@ -2,6 +2,12 @@
 #include <stdexcept>
 #include <utility>
 
+#if defined(__aarch64__) && defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__aarch64__) && defined(__linux__)
+#include <sys/auxv.h>
+#endif
+
 #include "cores.h"
 #include "kernels.h"
 #include "parallel.h"
@@ -13,8 +19,6 @@
 #include <cpuid.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-
-#include "parallel.h"
 #endif
 
 namespace irodori {
@@ -37,6 +41,7 @@ const Kernels & avx512_vnni_kernels();
 #endif
 #if defined(__aarch64__)
 const Kernels & neon_kernels();
+const Kernels & dotprod_kernels();
 #endif
 
 const char * precision_name(Precision p) {
@@ -179,6 +184,30 @@ Fit amx_fit(const Precisions & p, std::string & note) {
 #endif
 
 #if defined(__aarch64__)
+/** Whether the system reports an instruction set: macOS by name, Linux by its bit of AT_HWCAP or AT_HWCAP2. */
+bool arm_has([[maybe_unused]] const char * name, [[maybe_unused]] bool second, [[maybe_unused]] int bit) {
+#if defined(__APPLE__)
+    int value = 0;
+    size_t size = sizeof(value);
+    return sysctlbyname((std::string("hw.optional.arm.") + name).c_str(), &value, &size, nullptr, 0) == 0 && value != 0;
+#elif defined(__linux__)
+    return (getauxval(second ? AT_HWCAP2 : AT_HWCAP) >> bit) & 1;
+#else
+    return false;
+#endif
+}
+
+bool has_dotprod() { return arm_has("FEAT_DotProd", false, 20); }
+
+Fit dotprod_fit(const Precisions & p, std::string & note) {
+    if (!has_dotprod()) {
+        note = "the CPU lacks the dot product instructions";
+        return Fit::LacksSet;
+    }
+    note = uses(p, Precision::Int8) ? "the CPU has Advanced SIMD and its dot products" : "the CPU has Advanced SIMD and its dot products, which int8 alone uses";
+    return Fit::Runs;
+}
+
 Fit neon_fit(const Precisions &, std::string & note) {
     note = "the CPU has Advanced SIMD";
     return Fit::Runs;
@@ -198,6 +227,7 @@ const std::vector<KernelSet> & kernel_sets() {
         {"avx512-skx", avx512_skx_fit, avx512_skx_kernels},
 #endif
 #if defined(__aarch64__)
+        {"dotprod", dotprod_fit, dotprod_kernels},
         {"neon", neon_fit, neon_kernels},
 #endif
         {"plain", plain_fit, plain_kernels},
