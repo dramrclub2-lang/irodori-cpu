@@ -20,11 +20,17 @@ void append(std::string & out, uint64_t value, int bytes) {
 }
 
 uint32_t checksum(const char * data, size_t size) {
+    static constexpr auto table = [] {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i << 24;
+            for (int j = 0; j < 8; ++j) c = (c << 1) ^ ((c >> 31) ? 0x04c11db7u : 0);
+            t[i] = c;
+        }
+        return t;
+    }();
     uint32_t crc = 0;
-    for (size_t i = 0; i < size; ++i) {
-        crc ^= uint32_t(uint8_t(data[i])) << 24;
-        for (int j = 0; j < 8; ++j) crc = (crc << 1) ^ ((crc >> 31) ? 0x04c11db7u : 0);
-    }
+    for (size_t i = 0; i < size; ++i) crc = (crc << 8) ^ table[(crc >> 24) ^ uint8_t(data[i])];
     return crc;
 }
 
