@@ -11,11 +11,17 @@ namespace irodori {
 // The namespace release signatures are made in: ssh-keygen -Y sign -n irodori-cpu-release.
 constexpr const char * kReleaseNamespace = "irodori-cpu-release";
 
-// Where releases are fetched from: <base>/v<version>/<file>, through curl allowed only `protocols` (its --proto).
+// The platform this binary was built for, which names its release's archive (irodori-cpu-<version>-<platform>.tar.gz):
+// linux-x64, linux-arm64 or macos-arm64, or empty where no release is made.
+const char * release_platform();
+
+// Where releases are fetched from: <base>/v<version>/<file>, through curl allowed only `protocols` (its --proto), and
+// the platform whose archive is installed.
 struct ReleaseSource {
     std::string base;
     std::string protocols;
     std::vector<SigningKey> keys;
+    std::string platform = release_platform();
 };
 
 // Whether `s` is a release's version, digits in three dotted parts.

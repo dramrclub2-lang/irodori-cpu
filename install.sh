@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs irodori-cpu from a release on GitHub on Linux (x86-64), or updates it when run again, as speech.cpp's
+# Installs irodori-cpu from a release on GitHub on Linux (x86-64 or arm64) or macOS (arm64), or updates it when run again, as speech.cpp's
 # installer installs speech. It checks the signature of the release's SHA256SUMS with ssh-keygen when the system has it
 # (irodori-cpu itself checks it on every update), checks the archive against SHA256SUMS, unpacks it into
 # ~/.local/share/irodori-cpu/<version>/, checks that irodori-cpu starts, links ~/.local/bin/irodori-cpu to it and
@@ -15,6 +15,8 @@ repository=nyosegawa/irodori-cpu
 namespace=irodori-cpu-release
 # The first release whose SHA256SUMS is signed; the ones before it carry no signature.
 first_signed=0.1.4
+# The first release with archives for Linux arm64 and macOS arm64; the ones before it are for Linux x64 alone.
+first_arm=0.2.0
 # The keys releases are signed with, tools/release-keys.pub's lines without its comments; CI checks that they agree.
 release_keys='
 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJshUQ+UoI/tJT8wYznnPOiujowTSa3/4a1W+jafzChcA1i/Ajzd9nhfwwkBbKU9uhumeG63irNZv8Ppn4XJJYs= primary
@@ -42,11 +44,11 @@ value() {
     printf '%s' "$2"
 }
 
-# Whether release $1 is first_signed or later.
-signed() {
+# Whether release $1 is release $2 or later.
+at_least() {
     old_ifs=$IFS
     IFS=.
-    set -- $1 $first_signed
+    set -- $1 $2
     IFS=$old_ifs
     [ "$1" -gt "$4" ] || { [ "$1" -eq "$4" ] && { [ "$2" -gt "$5" ] || { [ "$2" -eq "$5" ] && [ "$3" -ge "$6" ]; }; }; }
 }
@@ -85,20 +87,29 @@ main() {
         esac
     done
 
-    [ "$(uname -s)" = Linux ] || fail "the releases are for Linux, not $(uname -s); build irodori-cpu from source as its README says"
-    [ "$(uname -m)" = x86_64 ] || fail "the releases are for x86-64, not $(uname -m); build irodori-cpu from source as its README says"
-    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')
-    [ -n "$glibc" ] || fail "the releases need glibc 2.34 or later, and this system has no glibc (musl, as on Alpine?); build irodori-cpu from source"
-    set -- $glibc
-    if [ "$1" -lt 2 ] || { [ "$1" -eq 2 ] && [ "$2" -lt 34 ]; }; then
-        fail "the releases need glibc 2.34 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9), and this system has $1.$2"
-    fi
-    for flag in avx512f avx512bw avx512vl; do
-        if ! grep -qw "$flag" /proc/cpuinfo; then
-            say "This CPU has no $flag: irodori-cpu runs its plain kernels here, several times slower than with AVX-512."
-            break
+    case "$(uname -s) $(uname -m)" in
+        "Linux x86_64") platform=linux-x64 ;;
+        "Linux aarch64" | "Linux arm64") platform=linux-arm64 ;;
+        "Darwin arm64") platform=macos-arm64 ;;
+        "Darwin x86_64") fail "the releases for macOS are for Apple silicon, not Intel Macs; build irodori-cpu from source as its README says" ;;
+        *) fail "the releases are for Linux (x86-64, arm64) and macOS (arm64), not $(uname -s) $(uname -m); build irodori-cpu from source as its README says" ;;
+    esac
+    if [ "$platform" != macos-arm64 ]; then
+        glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')
+        [ -n "$glibc" ] || fail "the releases need glibc 2.34 or later, and this system has no glibc (musl, as on Alpine?); build irodori-cpu from source"
+        set -- $glibc
+        if [ "$1" -lt 2 ] || { [ "$1" -eq 2 ] && [ "$2" -lt 34 ]; }; then
+            fail "the releases need glibc 2.34 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9), and this system has $1.$2"
         fi
-    done
+    fi
+    if [ "$platform" = linux-x64 ]; then
+        for flag in avx512f avx512bw avx512vl; do
+            if ! grep -qw "$flag" /proc/cpuinfo; then
+                say "This CPU has no $flag: irodori-cpu runs its plain kernels here, several times slower than with AVX-512."
+                break
+            fi
+        done
+    fi
     command -v curl >/dev/null 2>&1 || fail "curl is needed to download the release"
     command -v tar >/dev/null 2>&1 || fail "tar is needed to unpack the release"
 
@@ -114,12 +125,15 @@ main() {
         [0-9]*.[0-9]*.[0-9]*) ;;
         *) fail "\"$version\" is not a release's version, such as 0.1.0" ;;
     esac
+    if [ "$platform" != linux-x64 ] && ! at_least "$version" "$first_arm"; then
+        fail "release $version is for Linux x64 alone; $first_arm is the first with an archive for $platform"
+    fi
 
     root=$HOME/.local/share/irodori-cpu
     bin=$HOME/.local/bin
     target=$root/$version/irodori-cpu
     link=$bin/irodori-cpu
-    archive=irodori-cpu-$version-linux-x64.tar.gz
+    archive=irodori-cpu-$version-$platform.tar.gz
     if [ -e "$link" ] || [ -L "$link" ]; then
         case "$(readlink "$link" 2>/dev/null || true)" in
             "$root"/*) ;;
@@ -140,7 +154,7 @@ main() {
         say "Downloading $base/$archive"
         curl -fsSL -o "$work/$archive" "$base/$archive" || fail "cannot download $base/$archive; check that release $version exists and has it"
         curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS" || fail "cannot download $base/SHA256SUMS"
-        if signed "$version"; then
+        if at_least "$version" "$first_signed"; then
             check_signature "$work" "$base" "$version"
         else
             say "Release $version came before releases were signed; its archive is checked against its SHA256SUMS only."
@@ -156,7 +170,7 @@ main() {
         # Run as root (as commands are on Muse's VM), GNU tar would give the files the archive's owner, CI's uid 1001,
         # which the system may refuse.
         tar -xzf "$work/$archive" -C "$work" --no-same-owner || fail "cannot unpack $archive"
-        unpacked=$work/irodori-cpu-$version-linux-x64
+        unpacked=$work/irodori-cpu-$version-$platform
         started=$("$unpacked/irodori-cpu" --version 2>&1) || fail "the unpacked irodori-cpu does not start: $started"
         [ "$started" = "irodori-cpu $version" ] || fail "the unpacked irodori-cpu says \"$started\", not irodori-cpu $version"
         mkdir -p "$root" "$bin"

@@ -1,8 +1,9 @@
 name: build
 
-# Every push and pull request builds the Linux x64 archive a release publishes and runs the checks that need no model;
-# a tag v* makes it a draft release, which is published once signed. The binary is built on the oldest Ubuntu GitHub
-# hosts, with libstdc++ and libgcc linked in, so that it needs nothing but a glibc as old as GLIBC_FLOOR.
+# Every push and pull request builds the archives a release publishes (Linux x64 and arm64, macOS arm64) and runs the
+# checks that need no model; a tag v* makes them a draft release, which is published once signed. The Linux binaries
+# are built on the oldest Ubuntu GitHub hosts, with libstdc++ and libgcc linked in, so that they need nothing but a glibc
+# as old as GLIBC_FLOOR; the macOS one needs macOS 11 or later and the system's libc++.
 on:
   push:
     branches: [main]
@@ -18,9 +19,20 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-22.04
+            loader: ld-linux-x86-64.so.*
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+            loader: ld-linux-aarch64.so.*
+    runs-on: ${{ matrix.runner }}
     env:
       GLIBC_FLOOR: '2.34'
+      LOADER: ${{ matrix.loader }}
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -33,12 +45,13 @@ jobs:
         run: |
           build/irodori-cpu --version
           build/irodori-cpu --help > /dev/null
-          # The plain kernels against this host's AVX-512 ones, where it has them; no model is read.
+          # Every kernel set this host runs against the plain kernels; no model is read.
           build/kernels-check
           # What update checks a release with, on test keys and fake releases.
           build/signature-check tests/data/signature
           build/update-check tests/data/signature
       - name: Check that install.sh carries the release keys
+        if: matrix.platform == 'linux-x64'
         shell: bash
         run: |
           diff <(grep -v '^#' tools/release-keys.pub | grep -v '^$') <(sed -n "/^release_keys='$/,/^'$/p" install.sh | sed '1d;$d') ||
@@ -53,7 +66,7 @@ jobs:
           fi
           for library in $(readelf -d build/irodori-cpu | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
             case "$library" in
-              libc.so.*|libm.so.*|ld-linux-x86-64.so.*) ;;
+              libc.so.*|libm.so.*|$LOADER) ;;
               *) echo "::error::irodori-cpu needs $library, which a release does not carry."; exit 1 ;;
             esac
           done
@@ -61,21 +74,64 @@ jobs:
       - name: Pack
         run: |
           version=$(build/irodori-cpu --version | cut -d' ' -f2)
-          dir=irodori-cpu-$version-linux-x64
+          dir=irodori-cpu-$version-$PLATFORM
           mkdir -p "dist/$dir"
           cp build/irodori-cpu LICENSE README.md README.en.md "dist/$dir/"
           tar -C dist -czf "dist/$dir.tar.gz" "$dir"
           rm -r "dist/$dir"
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          (cd dist && sha256sum *.tar.gz)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: linux-x64
+          name: ${{ matrix.platform }}
+          path: dist/
+          retention-days: 7
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build -j4
+      - name: Check
+        run: |
+          build/irodori-cpu --version
+          build/irodori-cpu --help > /dev/null
+          build/kernels-check
+          build/signature-check tests/data/signature
+          build/update-check tests/data/signature
+      # The binary runs on macOS 11 and needs no library but the system's.
+      - name: Check what the binary needs
+        run: |
+          minos=$(otool -l build/irodori-cpu | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')
+          [ "$minos" = 11.0 ] || { echo "::error::irodori-cpu needs macOS $minos, not 11.0."; exit 1; }
+          for library in $(otool -L build/irodori-cpu | tail -n +2 | awk '{ print $1 }'); do
+            case "$library" in
+              /usr/lib/libc++.1.dylib|/usr/lib/libSystem.B.dylib) ;;
+              *) echo "::error::irodori-cpu needs $library, which a release does not carry."; exit 1 ;;
+            esac
+          done
+      - name: Pack
+        run: |
+          version=$(build/irodori-cpu --version | cut -d' ' -f2)
+          dir=irodori-cpu-$version-macos-arm64
+          mkdir -p "dist/$dir"
+          cp build/irodori-cpu LICENSE README.md README.en.md "dist/$dir/"
+          tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+          rm -r "dist/$dir"
+          (cd dist && shasum -a 256 *.tar.gz)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-arm64
           path: dist/
           retention-days: 7
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux]
+    needs: [linux, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -102,8 +158,16 @@ jobs:
           fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: linux-x64
+          pattern: '*-*64'
+          merge-multiple: true
           path: dist
+      - name: List the archives
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for platform in linux-x64 linux-arm64 macos-arm64; do
+            [ -f "dist/irodori-cpu-$version-$platform.tar.gz" ] || { echo "::error::There is no archive for $platform."; exit 1; }
+          done
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS)
       # The attestation says that this workflow built the archive from this tag, which sign.sh checks before signing.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -114,4 +178,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --draft --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes "irodori-cpu for Linux x64 (glibc 2.34 or later), Irodori-TTS v5-Small and v5-Small-MF on the CPU. install.sh installs it."
+            --notes "irodori-cpu for Linux x64 and arm64 (glibc 2.34 or later) and macOS 11 or later on Apple silicon: Irodori-TTS v5-Small and v5-Small-MF on the CPU. install.sh installs it."

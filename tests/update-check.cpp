@@ -77,7 +77,8 @@ struct Case {
 };
 
 ReleaseSource source(const Case & c, const std::vector<SigningKey> & keys) {
-    return ReleaseSource{"file://" + c.served.string(), "=file", keys};
+    // The fake releases are Linux x64's whatever the host, which only names the archive.
+    return ReleaseSource{"file://" + c.served.string(), "=file", keys, "linux-x64"};
 }
 
 void refused(const fs::path & data, const std::vector<SigningKey> & keys, const std::string & version, const std::string & what,

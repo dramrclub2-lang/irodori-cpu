@@ -73,7 +73,7 @@ std::string listed(const std::string & sums, const std::string & name) {
         if (!found.empty()) refuse("SHA256SUMS lists " + name + " twice");
         found = line.substr(0, 64);
     }
-    if (found.empty()) refuse("SHA256SUMS does not list " + name);
+    if (found.empty()) refuse("SHA256SUMS does not list " + name + ", so the release has no archive for this system");
     return found;
 }
 
@@ -99,14 +99,27 @@ bool is_version(const std::string & s) {
     return parts == 2 && digits > 0;
 }
 
+const char * release_platform() {
+#if defined(__linux__) && defined(__x86_64__)
+    return "linux-x64";
+#elif defined(__linux__) && defined(__aarch64__)
+    return "linux-arm64";
+#elif defined(__APPLE__) && defined(__aarch64__)
+    return "macos-arm64";
+#else
+    return "";
+#endif
+}
+
 std::string install_release(const ReleaseSource & source, const std::string & version, const fs::path & root, const fs::path & bin) {
     if (!is_version(version)) refuse("\"" + version + "\" is not a release's version");
     if (source.keys.empty()) refuse("this irodori-cpu was built without the keys releases are signed with");
+    if (source.platform.empty()) refuse("no release is made for this system; pull and build again");
     if (!on_path("curl")) refuse("curl is needed to download the release");
     if (!on_path("tar")) refuse("tar is needed to unpack the release");
     fs::create_directories(root);
     const Work work(root);
-    const std::string name = "irodori-cpu-" + version + "-linux-x64";
+    const std::string name = "irodori-cpu-" + version + "-" + source.platform;
     const std::string url = source.base + "/v" + version + "/";
 
     fetch(source, url + "SHA256SUMS", work.path() / "SHA256SUMS");

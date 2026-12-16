@@ -1,7 +1,7 @@
 #!/bin/sh
 # Signs and publishes the draft release CI made from a tag, on the maintainer's Mac. It shows what the release carries
-# since the latest one, checks that the draft's archive is the one build.yml built from the tag (its attestation) and
-# that SHA256SUMS lists it, asks, signs SHA256SUMS with the release key, checks the signature with ssh-keygen and with
+# since the latest one, checks that the draft's archives are the ones build.yml built from the tag (their attestations)
+# and that SHA256SUMS lists them, asks, signs SHA256SUMS with the release key, checks the signature with ssh-keygen and with
 # update's own code built from the tag, attaches it and publishes the release. Nothing is published unless every step
 # holds; a draft left behind is harmless, as nothing installs a draft.
 #
@@ -55,18 +55,27 @@ main() {
     work=$(mktemp -d "${TMPDIR:-/tmp}/irodori-cpu-sign.XXXXXX")
     trap 'rm -rf "$work"' EXIT
     trap 'rm -rf "$work"; exit 1' INT TERM
-    archive=irodori-cpu-$version-linux-x64.tar.gz
+    # 0.2.0 and later carry an archive for each platform; the releases before them, Linux x64's alone.
+    platforms=linux-x64
+    if [ "$(printf '%s\n' 0.2.0 "$version" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = 0.2.0 ]; then
+        platforms="linux-arm64 linux-x64 macos-arm64"
+    fi
+    archives=
+    for platform in $platforms; do archives="$archives irodori-cpu-$version-$platform.tar.gz"; done
     mkdir "$work/assets"
     gh release download "$tag" --repo "$repository" --dir "$work/assets" || fail "cannot download the draft's files"
-    [ "$(ls "$work/assets" | LC_ALL=C sort | tr '\n' ' ')" = "SHA256SUMS $archive " ] ||
-        fail "the draft has $(ls "$work/assets" | tr '\n' ' ')where it should have only $archive and SHA256SUMS"
-    [ "$(wc -l <"$work/assets/SHA256SUMS" | tr -d ' ')" = 1 ] || fail "SHA256SUMS lists more than the archive"
-    expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/assets/SHA256SUMS")
-    actual=$(shasum -a 256 "$work/assets/$archive" | cut -d' ' -f1)
-    [ -n "$expected" ] && [ "$actual" = "$expected" ] || fail "SHA256SUMS does not give the archive's SHA-256 $actual"
-    gh attestation verify "$work/assets/$archive" --repo "$repository" --signer-workflow "$repository/.github/workflows/build.yml" \
-        --source-ref "refs/tags/$tag" >/dev/null ||
-        fail "the archive's attestation does not say that build.yml built it from $tag: it may have been replaced in the draft"
+    [ "$(ls "$work/assets" | LC_ALL=C sort | tr '\n' ' ')" = "SHA256SUMS$archives " ] ||
+        fail "the draft has $(ls "$work/assets" | tr '\n' ' ')where it should have only SHA256SUMS and$archives"
+    count=$(printf '%s\n' $archives | wc -l | tr -d ' ')
+    [ "$(wc -l <"$work/assets/SHA256SUMS" | tr -d ' ')" = "$count" ] || fail "SHA256SUMS lists more than the archives"
+    for archive in $archives; do
+        expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/assets/SHA256SUMS")
+        actual=$(shasum -a 256 "$work/assets/$archive" | cut -d' ' -f1)
+        [ -n "$expected" ] && [ "$actual" = "$expected" ] || fail "SHA256SUMS does not give $archive's SHA-256 $actual"
+        gh attestation verify "$work/assets/$archive" --repo "$repository" --signer-workflow "$repository/.github/workflows/build.yml" \
+            --source-ref "refs/tags/$tag" >/dev/null ||
+            fail "$archive's attestation does not say that build.yml built it from $tag: it may have been replaced in the draft"
+    done
 
     printf '\nirodori-cpu %s, commit %s, built by build.yml from the tag.\nSince %s:\n' "$tag" "$commit" "${previous:-the start}"
     if [ -n "$previous" ]; then git --no-pager log --oneline "$previous..$tag"; else git --no-pager log --oneline -20 "$tag"; fi
