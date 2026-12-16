@@ -1,5 +1,6 @@
 #include "opus.h"
 #include "opus-celt.h"
+#include "opus-silk.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,35 +33,76 @@ uint32_t checksum(const char * data, size_t size) {
 // The samples waiting for their packets, and the packets' rate.
 class OpusEncoder::Packets {
 public:
-    explicit Packets(int kbps) : asked_(kbps * 160) { samples_.assign(past + skip, 0); }
+    // Under 56 kbps SILK codes the first 8 kHz and CELT the rest; from there on CELT alone sounds as good or better.
+    explicit Packets(int kbps)
+        : asked_(kbps * 160), hybrid_(kbps < 56), fineness_(1.42 * std::log2(kbps) - 8.67),
+          celt_(hybrid_ ? celt::hybrid_band : 0) {
+        samples_.assign(reach + skip, 0);
+        speech_.assign(silk::past, 0);
+    }
 
     void add(float sample) { samples_.push_back(sample); }
-    bool ready() const { return samples_.size() >= size_t(past + needed); }
-    void pad() { samples_.resize(std::max(samples_.size(), size_t(past + needed))); }
+    bool ready() const { return samples_.size() >= size_t(reach + needed); }
+    void pad() { samples_.resize(std::max(samples_.size(), size_t(reach + needed))); }
 
     std::string next() {
         // Eighths of a bit. The TOC, the lacing and the page headers take their part.
         constexpr double around = 64 * (2 + 27.0 / most_packets);
         const double target = asked_ - around;
-        const double budget = std::clamp(target - excess_ / 50, 0.7 * target, 1.3 * target);
+        double budget = std::clamp(target - excess_ / 50, 0.7 * target, 1.3 * target);
         celt::Range range(1275);
+        if (hybrid_) {
+            // The bands over 8 kHz take the same bits in every frame, and SILK's quality moves slowly towards the
+            // rate: over 2 s for what the stream is ahead or behind, over 8 s for what this speech needs.
+            constexpr double bits_a_step = 1760, span = 100;
+            downsample();
+            silk_.encode(range, speech_.data() + silk::past, float(fineness_ - excess_ / (bits_a_step * span)));
+            fineness_ = std::clamp(fineness_ - excess_ / (bits_a_step * span * 4 * span), -4.0, 8.0);
+            range.flag(false, 12);  // No CELT frame besides for a change of mode.
+            speech_.erase(speech_.begin(), speech_.begin() + silk::frame);
+            budget = 8 * (0.03375 * asked_ - 33);
+        }
         std::array<float, frame> x;
-        const float * s = samples_.data() + past + celt::overlap;
+        const float * s = samples_.data() + reach + celt::overlap;
         for (int i = 0; i < frame; ++i) x[i] = s[i] - celt::preemphasis * s[i - 1];
         celt_.encode(range, x.data(), int(budget));
         samples_.erase(samples_.begin(), samples_.begin() + frame);
         const std::string data = range.finish();
         excess_ = std::max(excess_ + 64.0 * data.size() + around - asked_, -10 * asked_);
-        return char(0xf8) + data;
+        return char(hybrid_ ? 0x78 : 0xf8) + data;
     }
 
 private:
-    static constexpr int past = 1;  // For the pre-emphasis.
-    static constexpr int needed = frame + celt::overlap;
+    static constexpr int reach = 96;  // Of the filter to 16 kHz.
+    static constexpr int lag = 39;  // Of the decoder's filter from it.
+    static constexpr int needed = frame + lag + 3 * silk::ahead + reach;
+
+    void downsample() {
+        static const auto filter = [] {
+            std::array<float, 2 * reach + 1> h;
+            double sum = 0;
+            for (int i = -reach; i <= reach; ++i) {
+                const double t = 3.141592653589793 * i / 3, w = 3.141592653589793 * i / (reach + 1);
+                const double v = (i ? std::sin(t) / t : 1) * (0.42 + 0.5 * std::cos(w) + 0.08 * std::cos(2 * w));
+                h[i + reach] = float(v);
+                sum += v;
+            }
+            for (float & v : h) v = float(v / sum * 32768);
+            return h;
+        }();
+        while (speech_.size() < size_t(silk::past + silk::frame + silk::ahead)) {
+            const float * x = samples_.data() + lag + 3 * (speech_.size() - silk::past);
+            speech_.push_back(celt::dot(filter.data(), x, 2 * reach + 1));
+        }
+    }
 
     double asked_, excess_ = 0;
-    std::vector<float> samples_;  // From `past` before the next frame.
-    celt::Encoder celt_{0};
+    bool hybrid_;
+    double fineness_;
+    std::vector<float> samples_;  // From `reach` before the next frame.
+    std::vector<float> speech_;  // At 16 kHz, from silk::past before the next frame.
+    silk::Encoder silk_;
+    celt::Encoder celt_;
 };
 
 OpusEncoder::OpusEncoder(int sample_rate, int bitrate_kbps) {

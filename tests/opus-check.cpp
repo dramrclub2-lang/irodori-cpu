@@ -68,6 +68,7 @@ uint32_t crc(std::string_view page) {
 void verify(std::string_view data, size_t samples) {
     uint64_t serial = 0, skip = 0, frames = 0;
     size_t sequence = 0;
+    int mode = 0;
     while (!data.empty()) {
         check(data.size() >= 27 && data.substr(0, 4) == "OggS" && data[4] == 0, "bad Ogg header");
         if (sequence == 0) serial = little(data, 14, 4);
@@ -89,10 +90,12 @@ void verify(std::string_view data, size_t samples) {
             } else if (sequence == 1) {
                 check(packet.substr(0, 8) == "OpusTags" && length >= 16 + little(packet, 8, 4), "bad comment header");
             } else {
-                // One mono fullband 20 ms CELT frame.
+                // One mono fullband 20 ms frame, of SILK and CELT or of CELT alone.
                 check(length > 1 && length <= 1276, "wrong packet size");
                 const int toc = uint8_t(packet[0]);
-                check(toc == 0xf8, "not a fullband CELT frame");
+                check(toc == 0x78 || toc == 0xf8, "wrong mode");
+                check(!frames || toc == mode, "the mode changes within the stream");
+                mode = toc;
                 ++frames;
             }
             pos += length;
@@ -246,11 +249,12 @@ struct Rate {
     Score speech, sweep, clicks;
 };
 
-// About 3 dB under the least of twenty recordings and voices (2026-12-16: 11.79/13.02, 18.43/19.22 and 23.04/23.60 dB),
-// the sweep (22.71/26.00, 29.00/31.64 and 33.14/35.75) and the clicks (2.58/3.18, 7.58/7.62 and 7.62/7.66), which lose 1/6
+// About 3 dB under the least of twenty recordings and voices (2026-12-16: 14.77/17.30, 18.43/19.22 and 23.04/23.60 dB),
+// the sweep (8.43/19.91, 29.00/31.64 and 33.14/35.75) and the clicks (1.55/2.00, 7.58/7.62 and 7.62/7.66), which lose 1/6
 // of their power above the 20 kHz cutoff. The encoder spends bits where they are heard, so a better one may have less SNR.
+// The sweep fell to -8 dB at 32 kbps when a steady tone made the decoders' roundings grow.
 constexpr Rate rates[] = {
-    {32, {8, 10}, {19, 23}, {1, 1}},
+    {32, {11, 14}, {5, 17}, {1, 1}},
     {64, {15, 16}, {26, 28}, {5, 5}},
     {96, {20, 20}, {30, 32}, {5, 5}}
 };

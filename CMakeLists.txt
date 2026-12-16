@@ -45,6 +45,12 @@ add_library(irodori STATIC
     src/audio/opus-energy.cpp
     src/audio/opus-allocation.cpp
     src/audio/opus-pvq.cpp
+    src/audio/opus-silk.cpp
+    src/audio/opus-silk-tables.cpp
+    src/audio/opus-silk-lsf.cpp
+    src/audio/opus-silk-code.cpp
+    src/audio/opus-silk-analysis.cpp
+    src/audio/opus-silk-quant.cpp
     src/audio/pcm.cpp
     src/audio/flac.cpp
     src/resample.cpp
