@@ -4,6 +4,7 @@
 
 #include "cores.h"
 #include "kernels.h"
+#include "parallel.h"
 
 namespace irodori {
 
@@ -187,7 +188,10 @@ const std::pair<int, std::string> & defaults() {
 
 void set_threads(int n) { g_threads = n; }
 
-int threads() { return g_threads > 0 ? g_threads : defaults().first; }
+int threads() {
+    if (const int group = group_threads()) return group;
+    return g_threads > 0 ? g_threads : defaults().first;
+}
 
 std::string threads_reason() { return g_threads > 0 ? "--threads" : defaults().second; }
 

@@ -119,6 +119,8 @@ target_link_libraries(text-check PRIVATE irodori)
 
 add_executable(sentences-check tests/sentences-check.cpp)
 target_link_libraries(sentences-check PRIVATE irodori)
+add_executable(parallel-check tests/parallel-check.cpp)
+target_link_libraries(parallel-check PRIVATE irodori)
 
 add_executable(stream-encode tests/stream-encode.cpp)
 target_link_libraries(stream-encode PRIVATE irodori)

@@ -11,6 +11,11 @@ namespace irodori {
 namespace {
 
 thread_local bool t_in_parallel = false;
+// The group the calling thread uses, and its size; none (the process's pool, threads()) outside one.
+thread_local Pool * t_pool = nullptr;
+thread_local int t_threads = 0;
+
+}  // namespace
 
 /**
  * Threads kept for every parallel_for: starting and joining them on each call, hundreds of times a sentence, took 3 to
@@ -19,6 +24,9 @@ thread_local bool t_in_parallel = false;
  */
 class Pool {
 public:
+    /** `threads` is the group's size, which its threads report as threads(); 0 for the process's pool. */
+    explicit Pool(int threads = 0) : group_(threads) {}
+
     ~Pool() {
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -81,6 +89,7 @@ public:
 private:
     void loop(int id) {
         t_in_parallel = true;
+        t_threads = group_;
         uint64_t seen = 0;
         std::unique_lock<std::mutex> lock(m_);
         for (;;) {
@@ -111,7 +120,10 @@ private:
     bool stop_ = false, each_ = false;
     std::atomic<int64_t> next_{0};
     std::atomic<int> active_{0};
+    const int group_;
 };
+
+namespace {
 
 Pool & pool() {
     static Pool p;
@@ -122,7 +134,26 @@ Pool & pool() {
 
 bool in_parallel() { return t_in_parallel; }
 
-void run_parallel(int64_t n, int workers, void (*call)(void * ctx, int64_t i), void * ctx) { pool().run(n, workers, call, ctx); }
-void run_each(void (*call)(void * ctx, int64_t i), void * ctx) { pool().run_each(call, ctx); }
+void run_parallel(int64_t n, int workers, void (*call)(void * ctx, int64_t i), void * ctx) {
+    (t_pool ? *t_pool : pool()).run(n, workers, call, ctx);
+}
+
+void run_each(void (*call)(void * ctx, int64_t i), void * ctx) { (t_pool ? *t_pool : pool()).run_each(call, ctx); }
+
+ThreadGroup::ThreadGroup(int threads) : pool_(std::make_unique<Pool>(threads)), threads_(threads) {}
+
+ThreadGroup::~ThreadGroup() = default;
+
+ThreadGroup::Use::Use(ThreadGroup & group) : pool_(t_pool), threads_(t_threads) {
+    t_pool = group.pool_.get();
+    t_threads = group.threads_;
+}
+
+ThreadGroup::Use::~Use() {
+    t_pool = pool_;
+    t_threads = threads_;
+}
+
+int group_threads() { return t_threads; }
 
 }  // namespace irodori
