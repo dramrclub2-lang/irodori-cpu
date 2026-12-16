@@ -99,12 +99,13 @@ void shapes(Range & range, int start, const Allocation & allocation, const Choic
 // A stream's frames, from the given band on: 0, or hybrid_band after SILK.
 class Encoder {
 public:
-    explicit Encoder(int start) : start_(start) { energy_.fill(-28); }
+    Encoder(int start, bool boost_speech) : start_(start), boost_speech_(boost_speech) { energy_.fill(-28); }
     // 20 ms after pre-emphasis, coded after what the range holds in about this many more eighths of a bit.
     void encode(Range & range, const float * samples, int budget);
 
 private:
     int start_, transients_ = 0;
+    bool boost_speech_;
     std::array<float, overlap> tail_{};
     Energies energy_, error_{};
     float average_ = 0;

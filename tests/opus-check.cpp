@@ -301,6 +301,9 @@ int main(int argc, char ** argv) {
             decode(scratch, stream, size);
         }
 
+        // Check packet lengths, piece boundaries and both decoders on either side of the switch from SILK.
+        for (int kbps : {53, 54, 55, 56}) round_trip(scratch, sweep, kbps);
+
         bool ok = true;
         for (const auto & rate : rates) {
             const auto silence = round_trip(scratch, Samples(48000), rate.kbps);

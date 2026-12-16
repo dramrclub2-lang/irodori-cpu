@@ -67,12 +67,19 @@ void Encoder::encode(Range & range, const float * samples, int budget) {
     restart_ = false;
     code_resolution(range, start_, c);
     range.symbol(30, 2, 32);  // The strongest spreading of the pulses, as `shapes` applies it.
-    if (!hybrid) c.trim = choose_trim(energy, transient.excess);
+    if (boost_speech_) {
+        // At the switch from SILK, keep more bits below 8 kHz and charge the extra signaling to the frame.
+        c.trim = 10;
+        for (int i = 0; i < hybrid_band; ++i) c.boost[i] += quantum(i);
+    } else if (!hybrid) {
+        c.trim = choose_trim(energy, transient.excess);
+    }
     code_boosts(range, start_, c);
 
     int boosts = 0;
     for (int i = start_; i < bands; ++i) boosts += c.boost[i];
-    float wanted = budget;
+    const int used = range.used();
+    float wanted = boost_speech_ ? budget - used : budget;
     if (!hybrid) {
         wanted = std::min(wanted, std::max(wanted / 4, 8 * 8 * edge[bands - 2] * prominence.depth));
         // More bits where the frame is louder than most.
@@ -85,7 +92,6 @@ void Encoder::encode(Range & range, const float * samples, int budget) {
         average_ += 0.02f * above;
         if (transient.excess < 0.2f) wanted *= 1 + 0.1f * above;
     }
-    const int used = range.used();
     int least = (used + boosts + 63) / 64 + 2;
     if (hybrid) least = std::max(least, (begun + 44) / 8);  // With fewer than 37 bits the decoder reads no flag before.
     range.shrink(std::clamp(int((wanted + used + 32) / 64), least, range.capacity() / 64));

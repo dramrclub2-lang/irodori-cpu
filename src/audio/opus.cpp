@@ -39,10 +39,10 @@ uint32_t checksum(const char * data, size_t size) {
 // The samples waiting for their packets, and the packets' rate.
 class OpusEncoder::Packets {
 public:
-    // Under 56 kbps SILK codes the first 8 kHz and CELT the rest; from there on CELT alone sounds as good or better.
+    // Under 54 kbps SILK codes the first 8 kHz and CELT the rest.
     explicit Packets(int kbps)
-        : asked_(kbps * 160), hybrid_(kbps < 56), fineness_(1.42 * std::log2(kbps) - 8.67),
-          celt_(hybrid_ ? celt::hybrid_band : 0) {
+        : asked_(kbps * 160), hybrid_(kbps < 54), fineness_(1.42 * std::log2(kbps) - 8.67),
+          celt_(hybrid_ ? celt::hybrid_band : 0, !hybrid_ && kbps < 56) {
         samples_.assign(reach + skip, 0);
         speech_.assign(silk::past, 0);
     }
