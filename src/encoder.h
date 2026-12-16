@@ -37,12 +37,17 @@ private:
 
     void add_conv(const std::string & name);
     void add_down(const std::string & name, int64_t stride);
-    std::vector<float> run(const std::string & name, const std::vector<float> & x, int64_t t, int64_t dilation = 1) const;
-    void snake(const std::string & name, std::vector<float> & x, int64_t t, int64_t c) const;
+    struct Workspace {
+        Pages<float> a, b;
+    };
+    Workspace workspace(int64_t samples) const;
+    std::vector<float> encode_window(const float * samples, int64_t t, Workspace & work) const;
+    Snake snake(const std::string & name) const;
 
     const Gguf & m_;
     const Kernels & k_;
     int latent_dim_, hop_, sample_rate_;
+    int64_t margin_;
     std::vector<int64_t> rates_;
     std::map<std::string, Conv> convs_;
 };

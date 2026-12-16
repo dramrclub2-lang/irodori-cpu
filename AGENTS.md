@@ -1262,6 +1262,26 @@ CI's macOS archive of d1776bd (2026-12-16): 781 MiB of footprint without a conti
 1,691 and 1,778 MiB after 1, 10 and 60 s (2,222, 2,790 and 2,876 MiB resident). So a continuation after 10 s or more
 still holds about 0.9 GiB more, of which about 200 MiB is its weights.
 
+The encoder's windows left most of the rest behind. On the M5, TASK_VM_INFO and malloc_zone_statistics on d1776bd
+showed the resident memory growing by 626 MiB over the three windows of the 10.88 s before it while the live
+allocations grew by 13 MiB, each of the first two windows leaving about 313 MiB after its vectors were freed. The
+encoder now keeps two buffers of its largest window for a recording (Astra's a1bac81) and runs a block's residual units
+through `residual_units` in f32, directly, as its weights are packed without bins; a block's last snake writes into
+the padded input of its strided product. A window reaches 6 frames past each side, the receptive field computed from
+the layers (9,953 samples on v5), where it took speech.cpp's 8, and the first starts at the first frame requested, so
+an interior window reads 112 frames where it read 116. The joined taps of the strided products (60.1 MiB) are freed
+once packed. The latents are the same to the bit, the last frames alone the whole's, and so is the audio. Alternately
+with d1776bd, a `say` of 5.16 s after the 10.88 s before it (v5-Small-MF's Q8_0 file at int8, the voice file, seed 0):
+
+| Run | History before | History after | Peak RSS before / after |
+|---|---|---|---|
+| M5, `sme`, 4 threads, 5 rounds | 0.544 s | 0.405 s | 2,884 / 2,355 MiB |
+| Development machine, under `CPUQuota=150%`, 2 threads, 3 rounds | 2.239 s | 1.686 s | 1,215 / 1,023 MiB |
+| Development machine, 4 threads, 3 rounds | 1.970 s | 1.272 s | 1,215 / 1,041 MiB |
+
+The `say` took 2.77 s where it took 3.36 under the quota and 2.09 where 2.79 on 4 threads (booted 2026-12-16 06:59 UTC).
+Without the continuation it peaked at 812 and 820 MiB there, so a continuation on Linux now adds about its weights.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
@@ -1278,13 +1298,14 @@ still holds about 0.9 GiB more, of which about 200 MiB is its weights.
   AVX512_BF16 too, and which runs bf16 faster there was not measured.
 - bf16's products ran at 43 to 66% of vdpbf16ps's peak (above), before the changes of idunafu; not measured again.
 - On mf-long the predicted length is 611 frames where the official code gives 610.
-- A continuation's history runs the codec's encoder in f32, 27.6 G multiply-adds a second of the speech before: 2.0 to
-  2.3 s for 10.9 s on the development machine, where 1.5 and 4 CPUs differed by 11%, and 0.57 s on the M5's
-  `sme` (Continuations, above); why it gains so little from threads, and Muse's time, are not known. Running it at the
-  codec's precision would be a part of `--precision`. speech.cpp's own continuation length collapses near the clip
+- A continuation's history runs the codec's encoder in f32, 27.6 G multiply-adds a second of the speech before: since
+  a1bac81 1.69 s for 10.9 s on the development machine under the quota and 1.27 s on 4 threads, and 0.41 s on the
+  M5's `sme` (Continuations, above); Muse's time is not known. Running it at the codec's precision would be a part of
+  `--precision`. speech.cpp's own continuation length collapses near the clip
   (above); its fix in speech.cpp was started on 2026-12-16.
-- A continuation raised the memory footprint by about 0.9 GiB after 10 s of speech or more on the M5, of which about
-  200 MiB is its weights (Continuations, above); the rest is not attributed, and Linux and Muse were not measured.
+- A continuation after 10 s or more raised the memory footprint on the M5 by about 0.9 GiB on d1776bd, about 200 MiB
+  of it its weights and about 600 MiB what the encoder's windows left resident, which a1bac81 cut (Continuations,
+  above); the M5's footprint after a1bac81, and Muse's, were not measured.
 - On Muse the codec took 61 to 64% of a long text's time with 0.1.2 and 57% with 0.1.8, the sampling 38% (above), and
   Muse runs at 0.42 to 0.45 of the development machine's speed under `CPUQuota=150%`: each of its vCPUs computes and
   reads memory at about 0.4 of that machine's core (the probe above), so a gain there carries over. 0.1.7 ran 1.20
