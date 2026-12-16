@@ -1,6 +1,7 @@
 #include "opus-celt.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace irodori::audio::celt {
 
@@ -35,24 +36,69 @@ constexpr int caps[] = {193,193,193,193,193,193,193,193,193,193,193,193,194,194,
 int cap(int i) { return (64 + caps[i]) * 2 * width(i); }
 int threshold(int i) { return 12 * width(i); }
 
-int level(int i, int q) {
+int level(int i, int q, int boost) {
+    if (!q) return 0;
     const int nominal = q == 11 ? cap(i) : 2 * width(i) * quality[i][q];
-    return std::max(0, nominal - 3 * width(i) * (bands - 1 - i));
+    return boost + std::max(0, nominal - 3 * width(i) * (bands - 1 - i));
 }
 
-int distribute(Bits & amounts, int quality64) {
+int distribute(Bits & amounts, int quality64, const Bits & boost) {
     const int q = quality64 / 64, fraction = quality64 % 64;
     int total = 0;
     bool coding = false;
     for (int i = bands - 1; i >= 0; --i) {
-        const int low = level(i, q);
-        int b = low + fraction * std::max(0, level(i, q + 1) - low) / 64;
+        const int low = level(i, q, boost[i]);
+        int b = low + fraction * std::max(0, level(i, q + 1, boost[i]) - low) / 64;
         if (b >= threshold(i)) coding = true;
         if (!coding) b = b >= 8 ? 8 : 0;
         amounts[i] = std::min(cap(i), b);
         total += amounts[i];
     }
     return total;
+}
+
+int interpolate(int budget, const Bits & boost, Bits & amounts) {
+    int low = 0, high = 11 * 64;
+    while (high - low > 1) {
+        const int mid = (low + high) / 2;
+        if (distribute(amounts, mid, boost) <= budget) low = mid;
+        else high = mid;
+    }
+    return budget - distribute(amounts, low, boost);
+}
+
+int quantum(int i) { return std::max(48, 8 * width(i)); }
+
+Bits boosts(int budget, const Spectrum & spectrum) {
+    Bits extra{}, base;
+    int left = budget * 2 / 5;
+    interpolate(budget - left, extra, base);
+    // Estimate noise after de-emphasis from each band's power per bin and bits per bin.
+    double level[bands];
+    for (int i = 0; i < bands; ++i) {
+        const double omega = 3.141592653589793 * (edge[i] + edge[i + 1]) / 240;
+        const double emphasis = 1 + 0.85 * 0.85 - 1.7 * std::cos(omega);
+        const int n = 8 * width(i);
+        const double energy = power(spectrum.data() + 8 * edge[i], n);
+        level[i] = 0.5 * std::log2(1e-20 + energy / (n * emphasis));
+    }
+    while (left >= 48) {
+        int band = -1;
+        double highest = -1e10;
+        for (int i = 0; i < bands; ++i) {
+            const int used = base[i] + extra[i];
+            if (used + quantum(i) > cap(i) || quantum(i) > left) continue;
+            const double noise = level[i] - (used + quantum(i) / 2) / (64.0 * width(i));
+            if (noise > highest) {
+                highest = noise;
+                band = i;
+            }
+        }
+        if (band < 0) break;
+        extra[band] += quantum(band);
+        left -= quantum(band);
+    }
+    return extra;
 }
 
 // Leftovers go to the lowest bins first, in units of a short transform's bins.
@@ -86,28 +132,30 @@ void separate(Allocation & a, int i, int amount) {
 
 }  // namespace
 
-Allocation allocate(Range & range, bool short_blocks) {
+Allocation allocate(Range & range, bool short_blocks, const Spectrum & spectrum) {
     // Tables 60 and 62: keep the MDCT's own resolution for all bands.
     range.flag(short_blocks, short_blocks ? 2 : 4);
     for (int i = 1; i < bands; ++i) range.flag(false, short_blocks ? 4 : 5);
     if (short_blocks) range.flag(false, 1);
     range.symbol(0, 7, 32);  // No spreading.
-    for (int i = 0; i < bands; ++i) range.flag(false, 6);
+    const auto boost = boosts(range.capacity() - range.used() - 64, spectrum);
+    int logp = 6, last_boost = 0;
+    for (int i = 0; i < bands; ++i) {
+        range.flag(boost[i] > 0, logp);
+        if (boost[i] == 0) continue;
+        for (int j = quantum(i); j < boost[i]; j += quantum(i)) range.flag(true, 1);
+        if (boost[i] < cap(i)) range.flag(false, 1);
+        logp = std::max(2, logp - 1);
+        last_boost = i;
+    }
     range.symbol(41, 46, 128);  // Trim 5.
 
     // Reserve an eighth bit, the skip decision and the short blocks' anti-collapse bit.
     int budget = range.capacity() - range.used() - 1 - 8 - (short_blocks ? 8 : 0);
     Bits amounts;
-    int low = 0, high = 11 * 64;
-    while (high - low > 1) {
-        const int mid = (low + high) / 2;
-        if (distribute(amounts, mid) <= budget) low = mid;
-        else high = mid;
-    }
-    const int left = budget - distribute(amounts, low);
+    int unused = interpolate(budget, boost, amounts);
     Allocation a;
-    int unused = left;
-    while (a.coded > 1) {
+    while (a.coded > last_boost + 1) {
         const int i = a.coded - 1;
         const int b = amounts[i] + share(i, a.coded, unused);
         if (b >= std::max(threshold(i), 16)) {
@@ -119,7 +167,7 @@ Allocation allocate(Range & range, bool short_blocks) {
         unused += amounts[i] - 8 * a.fine[i];
         --a.coded;
     }
-    if (a.coded == 1) unused += 8;
+    if (a.coded == last_boost + 1) unused += 8;
     for (int i = 0; i < a.coded; ++i) separate(a, i, amounts[i] + share(i, a.coded, unused));
     return a;
 }

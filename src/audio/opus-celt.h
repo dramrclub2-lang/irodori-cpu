@@ -26,7 +26,7 @@ bool transient(const float * x);
 Spectrum mdct(const float * x, bool short_blocks);
 Energies log_energy(const Spectrum & spectrum);
 void coarse(Range & range, const Energies & target, Energies & history, bool intra);
-Allocation allocate(Range & range, bool short_blocks);
+Allocation allocate(Range & range, bool short_blocks, const Spectrum & spectrum);
 void fine(Range & range, const Allocation & allocation, const Energies & target, Energies & history);
 void refine(Range & range, const Allocation & allocation, const Energies & target, Energies & history);
 void shapes(Range & range, const Allocation & allocation, const Spectrum & spectrum, bool short_blocks);

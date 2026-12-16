@@ -37,7 +37,7 @@ std::string encode(const float * x, int bytes, celt::Energies & history, bool & 
         const auto target = log_energy(spectrum);
         coarse(range, target, history, intra);
         intra = false;
-        const auto allocation = allocate(range, short_blocks);
+        const auto allocation = allocate(range, short_blocks, spectrum);
         fine(range, allocation, target, history);
         shapes(range, allocation, spectrum, short_blocks);
         refine(range, allocation, target, history);
