@@ -169,7 +169,7 @@ int main(int argc, char ** argv) {
             std::printf("  sampled latent SNR %6.1f dB; %.3f s per step\n", dx, seconds / steps);
             // A wrong operation gives a few dB (speech.cpp's irodori-dit-check, whose bounds these are); strong guidance
             // amplifies the rounding of its branches, which speech.cpp bounds at 10 dB for the latent.
-            const Bounds bound = bounds_for(kernels.precision, model, kernels.attention_precision);
+            const Bounds bound = bounds_for(kernels.precision, model);
             ok = ok && worst > bound.velocity && (outs.data.empty() || worst_branch > bound.branch) && dx > bound.latent;
         }
         std::printf(ok ? "ok\n" : "FAILED\n");

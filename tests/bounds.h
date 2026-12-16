@@ -23,23 +23,25 @@ namespace irodori {
  * not NaN; bench/cer.py hears whether it is the same speech, and did at both. A Q8_0 file's weights do the same at
  * f32: its whole synthesis came 1.8 to 28.5 dB from the official.
  *
- * The DiT's attention in BF16 on top of int8 takes v5-Small's ref-tags, from the Q8_0 file, to a step-2 velocity of
- * 9.2 dB with the plain kernels and 7.9 with neon's, whose BF16 attention equals plain's to the bit; plain itself, the
- * dump's latents moved by one float32 rounding, gave 7.8 to 10.4 dB over 12 copies (Apple M5, 2026-12-16). Guidance
- * amplifies float32's last bit that far at that step, so the velocity is held to 6 dB there.
+ * int8's velocity is held to 6 dB, under the 9.2 above. On v5-Small's guided steps of four and five branches, from the
+ * Q8_0 file, float32's last bit moves it around 8 dB, while every set's int8 products equal plain's to the bit: a
+ * continuation with a tag and two captions (cont-small-tags) gave step 2 at 8.5 dB with the plain kernels built by GCC
+ * on x86, 8.3 by clang on an Apple M5, 8.4 on the ARM sets and 7.9 on the AVX-512 ones; ref-tags with the BF16
+ * attention gave 9.2 on plain and 7.9 on neon, whose BF16 attention equals plain's to the bit, and plain itself, the
+ * dump's latents moved by one float32 rounding, 7.8 to 10.4 over 12 copies (2026-12-16).
  */
 struct Bounds {
     double codec, branch, velocity, latent, synthesis;
 };
 
-inline Bounds bounds_for(Precision p, const Gguf & model, Precision attention = Precision::F32) {
+inline Bounds bounds_for(Precision p, const Gguf & model) {
     const double any = -INFINITY;
     switch (p) {
         case Precision::F32:
             if (model.tensor("dit.blk.0.attn_q").type == DType::Q8_0) return {100, 20, 20, any, any};
             return {100, 20, 20, 10, 10};
         case Precision::BF16: return {35, 20, 12, any, any};
-        case Precision::Int8: return {20, 18, attention == Precision::BF16 ? 6.0 : 8.0, any, any};
+        case Precision::Int8: return {20, 18, 6, any, any};
     }
     return {};
 }
