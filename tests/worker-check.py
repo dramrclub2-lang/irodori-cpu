@@ -20,7 +20,6 @@ import wave
 TEXT, SEED = "はい", 3
 # The speech a continuation follows, and its words: 0.6 s of a tone at 24 kHz.
 PRECEDING, RATE = "こんにちは。", 24000
-FLAGS = ["--threads", "4", "--steps", "1", "--seconds", "0.51", "--keep-tail"]
 
 
 def tone():
@@ -46,12 +45,17 @@ def b64(data):
 
 
 def chunks(binary, model):
+    description = json.loads(subprocess.check_output([binary, "options", model, "--json"]))
+    fixed = not any(o["name"] == "steps" for o in description["options"])
+    flags = ["--threads", "4", "--seconds", "0.51", "--keep-tail"]
+    if not fixed:
+        flags.extend(["--steps", "1"])
     pcm = tone()
     half = len(pcm) // 4 * 2
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         write_wave(root / "preceding.wav", pcm)
-        say = [binary, "say", model, *FLAGS, "--text", TEXT, "--seed", str(SEED)]
+        say = [binary, "say", model, *flags, "--text", TEXT, "--seed", str(SEED)]
         subprocess.run([*say, "-o", root / "raw.wav"], check=True)
         subprocess.run([*say, "--original-audio", root / "preceding.wav", "--original-text", PRECEDING, "-o", root / "continued.wav"], check=True)
         raw, continued = frames(root / "raw.wav"), frames(root / "continued.wav")
@@ -98,12 +102,18 @@ def chunks(binary, model):
             # A request whose synthesize never comes is answered when stdin closes.
             chunk("z", 0, pcm),
         ]
+        if fixed:
+            lines.extend([synthesize("steps", steps=2), synthesize("guide", cfg_scale_text=1)])
         stdin = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
 
-        def answer(*flags):
-            result = subprocess.run([binary, "worker", model, *FLAGS, *flags], input=stdin, capture_output=True, text=True, check=True)
+        def answer(*extra):
+            result = subprocess.run([binary, "worker", model, *flags, *extra], input=stdin, capture_output=True, text=True, check=True)
             answers = [json.loads(line) for line in result.stdout.splitlines()]
-            assert answers.pop(0)["type"] == "ready"
+            ready = answers.pop(0)
+            assert ready["type"] == "ready"
+            info = next(a for a in answers if a.get("id") == "i")
+            assert info["model"] == ready["model"]
+            assert info["model"]["name"] == description["model"] and info["model"]["options"] == description["options"]
             audio, terminal = {}, []
             for a in answers:
                 if a["type"] == "chunk":
@@ -129,8 +139,10 @@ def chunks(binary, model):
             ("error", "g", "invalid_argument", "pcm"),
             ("error", "h", "invalid_argument", "rate"),
             ("cancelled", "k", None, None),
-            ("error", "z", "invalid_argument", None),
         ]
+        if fixed:
+            expected.extend([("error", "steps", "unsupported", "steps"), ("error", "guide", "unsupported", "cfg_scale_text")])
+        expected.append(("error", "z", "invalid_argument", None))
         terminal, audio = answer()
         assert terminal == expected, terminal
         assert audio["p"] == raw and audio["a"] == continued and audio["f"] == continued

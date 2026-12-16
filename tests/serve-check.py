@@ -1,4 +1,4 @@
-"""Run with python3 tests/serve-check.py build/irodori-cpu [MF.gguf RF.gguf]. Needs ffmpeg."""
+"""Run with python3 tests/serve-check.py build/irodori-cpu [MF.gguf RF.gguf [PDD.gguf [PDD.gguf]]]. Needs ffmpeg."""
 
 import base64
 import contextlib
@@ -368,9 +368,26 @@ def parallel(port):
           "continuations at once gave the audio of one")
 
 
+def pdd_models(binary, models, env):
+    descriptions = [json.loads(subprocess.check_output([binary, "options", m, "--json"])) for m in models]
+    with server([binary, "serve", *models, "--port", "0", "--threads", "4"], env) as port, contextlib.closing(connect(port)) as conn:
+        listed = {m["id"]: m for m in success(request(conn, "/v1/models"))["data"]}
+        for description in descriptions:
+            name = description["model"]
+            assert listed[name]["options"] == description["options"]
+            body = {**BASE, "model": name, "response_format": "wav", "seconds": 0.51, "keep_tail": True}
+            for option in ("steps", "cfg_scale_text"):
+                assert all(o["name"] != option for o in listed[name]["options"]), f"{name} advertises {option} but cannot apply it"
+                error(request(conn, body={**body, option: 2}), code="unsupported", param=option)
+            plain = pcm(success(request(conn, body=body), "audio/wav"))
+            captioned = pcm(success(request(conn, body={**body, "voice_caption": "低い声", "instructions": "明るく"}), "audio/wav"))
+            assert len(plain) == len(captioned) and plain != captioned
+    print("PDD models accepted captions and refused steps and guidance")
+
+
 def main():
     binary = sys.argv[1]
-    mf, rf = sys.argv[2:] or (MF, RF)
+    mf, rf, *pdd = sys.argv[2:] or (MF, RF)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         key, ref, voice = root / "key", root / "ref.wav", root / "test.voice.gguf"
@@ -399,6 +416,8 @@ def main():
                 error(request(conn, "/health", headers={}), 401, "invalid_api_key")
                 assert success(request(conn, "/health")) == {"status": "ok"}
         print("API key from the environment passed")
+        if pdd:
+            pdd_models(binary, pdd, env)
 
 
 if __name__ == "__main__":
