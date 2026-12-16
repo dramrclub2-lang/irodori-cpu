@@ -1431,6 +1431,16 @@ kbps, the same in Astra's run and mine, at the same rates spent but 32 kbps's 32
   13 to 21 s at its 55 MB/s after it, and the balloon leaves no room to keep the file cached; fewer bytes are what
   would make it faster. The embedding rows are read alone since 14339e6, not yet measured on Muse. Why one `say` of
   0.1.0 took 14 s where a worker was ready in 5.2 s is not known.
+- Ideas of the second round of speed research (Astra, Gemini and Fable, 2026-12-16) that were not tried or not timed on
+  x86, left for after 0.2.0, whose scope the user fixed that evening: the DiT's element-wise work fused further (its
+  norms, gates and modulation around the products); an `attention=int8` part; the products' inputs rounded to BF16 by
+  vcvtne2ps2bf16 in the files built with AVX512_BF16; a coarser schedule for v5-Small's last steps (rule 3, an option;
+  Fable's 40 takes gave 15, 13, 15 and 21 errors at 40, 20, 16 and 12 steps, where 120 takes have moved by 16); the
+  text stage's GELU and attention vectorized; `in_proj` folded into `conv_in` alone, without Winograd's upsampling;
+  the speaker condition kept beside the voice file, which spares the speaker encoder's 76 MB at load; a file of the
+  packed int8 weights, which a load would read in about 746 MB where it reads 1,014; the codec's encoder's later
+  blocks rounded to BF16 for a continuation's history (a part of `--precision`; its latent came 50.9 dB from f32);
+  and Gemini's own rewrite of the encoder (d848a9e), which overlaps a1bac81 and was not compared with it.
 
 ## Code
 
