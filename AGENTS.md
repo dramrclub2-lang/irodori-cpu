@@ -1319,6 +1319,9 @@ with d1776bd, a `say` of 5.16 s after the 10.88 s before it (v5-Small-MF's Q8_0 
 
 The `say` took 2.77 s where it took 3.36 under the quota and 2.09 where 2.79 on 4 threads (booted 2026-12-16 06:59 UTC).
 Without the continuation it peaked at 812 and 820 MiB there, so a continuation on Linux now adds about its weights.
+Since 66bc220 the encoder's residual units of up to 384 channels run through the DFT as the decoder's do, and since
+709a0ec its first two blocks run in chunks of 4 frames, a window reaching 8 frames past each side; the history then
+took 1.09 s under the quota and 0.82 s on 4 threads (The last speed-ups of 0.2.0, below).
 
 ### The audio encoders (ROADMAP.md 8)
 
@@ -1403,6 +1406,45 @@ kbps, the same in Astra's run and mine, at the same rates spent but 32 kbps's 32
 The user listened to three sentences of each encoder beside lame, AudioToolbox and libopus (MP3 at 64 and 128
 kbps, AAC at 64 and 96, Opus at 24, 32 and 64) and found them good (2026-12-16).
 
+### The last speed-ups of 0.2.0
+
+Fable wrote nine commits of the second round of speed research on the M5 and put them onto main (1373caa); none had
+been timed on x86. The user chose (2026-12-16) to keep a commit only if it ran faster beyond the spread of the rounds
+in alternate runs on x86, and to start nothing new for 0.2.0. Each was built on the build before it and run
+alternately with it on the development machine (booted 2026-12-16 06:59 UTC, steal 0%), 3 rounds, the 20 sentences
+(152.0 s of speech), v5-Small-MF's Q8_0 file at int8; one was kept when its rounds stood apart from the build before
+it both under `CPUQuota=150%` with 2 threads and on 4 threads. RTFx's medians and the rounds' range:
+
+| Build | Under the quota, 2 threads | 4 threads | Kept |
+|---|---|---|---|
+| main (1373caa) | 8.629 (8.608 to 8.632) | 12.029 (11.996 to 12.042) | |
+| A snake's alpha / pi taken once for a DFT's frames | 8.648 (8.643 to 8.657) | 12.042 (12.038 to 12.053) | no |
+| The DFT's twiddles folded into fused butterflies | 8.646 (8.627 to 8.700) | 12.088 (12.085 to 12.089) | no |
+| int8 inputs rounded 64 values at a time (2267694) | 8.726 (8.708 to 8.736) | 12.118 (12.115 to 12.132) | yes |
+| conv2 of the DFT's units 48 rows at a time | 8.720 (8.699 to 8.740) | 12.134 (12.109 to 12.149) | no |
+| The next int8 panel prefetched (303736c) | 8.815 (8.806 to 8.823) | 12.204 (12.203 to 12.213) | yes |
+| Upsampling by F(3, 2) (d15f082) | 8.925 (8.925 to 8.937) | 12.400 (12.399 to 12.401) | yes |
+
+The three commits of the encoder and the guidance, which this text does not run, came between the fourth and the
+fifth row and gave the same audio. The encoder's two (66bc220, its residual units through the DFT, and 709a0ec, its
+first blocks in chunks of 4 frames) were timed on a `say` of 5.16 s after 10.88 s (Continuations, above): the history
+took 1.695, 1.173 and 1.088 s under the quota and 1.262, 0.876 and 0.823 s on 4 threads, for a peak of 1,021, 1,048 and
+1,049 MiB and 1,036, 1,068 and 1,072 MiB; the latents moved within `encoder-check`'s bound. The first block's input
+projected once for v5-Small's guided branches (02934dc) took v5-Small's Q8_0 file at 8 steps on 4 threads from 5.475
+(5.473 to 5.477) to 5.492 (5.489 to 5.496), its sampling 20.65 to 20.56 s, the audio the same byte for byte. The
+rounding of 64 values at a time and the prefetch kept the audio too; F(3, 2) sums the upsampling's products in float32
+before the rounding, so int8's audio moved, and it holds 13 MiB more.
+
+The six kept, alternately with 1373caa on the same boot, 3 rounds: RTFx 8.608 to 8.879 under the quota (sampling 7.25
+to 7.10 s, codec 9.33 to 9.09 s), 12.035 to 12.314 on 4 threads and 5.419 to 5.520 on v5-Small at 8 steps on 4
+threads, the peak memory 892 to 904, 909 to 922 and 971 to 981 MiB; the continuation's history 1.683 to 1.090 s under
+the quota and 1.259 to 0.822 s on 4 threads, its `say` 2.76 to 2.16 s and 2.08 to 1.64 s, for a peak of 1,022 to
+1,058 and 1,039 to 1,081 MiB. They pass the dump checks at f32, bf16 and int8 on `avx512` and `avx2` on the
+development machine (the codec, DiT and synthesis of both models, a continuation's synthesis, the encoder, voice and
+text), `kernels-check` on every x86 set built with GCC 13 and GCC 11 on Ubuntu 24.04, `tests/isa-audit.py` (no shared
+function uses a set's instructions), worker-check and serve-check; and on the M5 `kernels-check` on the four ARM sets,
+the codec, synthesis, DiT, continuation and encoder checks on `sme` and `dotprod` at f32 and int8, and worker-check.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
@@ -1419,9 +1461,9 @@ kbps, AAC at 64 and 96, Opus at 24, 32 and 64) and found them good (2026-12-16).
   AVX512_BF16 too, and which runs bf16 faster there was not measured.
 - bf16's products ran at 43 to 66% of vdpbf16ps's peak (above), before the changes of idunafu; not measured again.
 - On mf-long the predicted length is 611 frames where the official code gives 610.
-- A continuation's history runs the codec's encoder in f32, 27.6 G multiply-adds a second of the speech before: since
-  a1bac81 1.69 s for 10.9 s on the development machine under the quota and 1.27 s on 4 threads, and 0.41 s on the
-  M5's `sme` (Continuations, above); Muse's time is not known. Running it at the codec's precision would be a part of
+- A continuation's history runs the codec's encoder in f32, its residual units through the DFT since 66bc220: 1.09 s
+  for 10.9 s on the development machine under the quota and 0.82 s on 4 threads (The last speed-ups of 0.2.0, above),
+  and 0.41 s on the M5's `sme` before that commit; Muse's time is not known. Running it at the codec's precision would be a part of
   `--precision`. speech.cpp's own continuation length collapses near the clip
   (above); its fix in speech.cpp was started on 2026-12-16.
 - A continuation after 10 s or more raised the memory footprint on the M5 by about 0.9 GiB on d1776bd, about 200 MiB
