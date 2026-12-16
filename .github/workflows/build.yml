@@ -61,7 +61,7 @@ jobs:
         run: |
           newest=$(objdump -T build/irodori-cpu | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
           if [ "$(printf '%s\n' "$newest" "$GLIBC_FLOOR" | sort -V | tail -1)" != "$GLIBC_FLOOR" ]; then
-            echo "::error::irodori-cpu needs glibc $newest, newer than the $GLIBC_FLOOR it must run on."
+            echo "::error::irodori-cpu needs glibc $newest, newer than the $GLIBC_FLOOR it must run on, for $(objdump -T build/irodori-cpu | grep "GLIBC_$newest" | awk '{ print $NF }' | tr '\n' ' ')"
             exit 1
           fi
           for library in $(readelf -d build/irodori-cpu | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
