@@ -1,9 +1,10 @@
 # AGENTS.md
 
-irodori-cpu runs Irodori-TTS v5-Small-MF (Aratako/Irodori-TTS-v5-Small-MF) at 4 steps and Irodori-TTS v5-Small
-(Aratako/Irodori-TTS-v5-Small) at 40 guided steps on the CPU, as fast as a 4-vCPU x86 machine allows, so that either
-model runs where there is no GPU. Its first target is the VM of Muse, where an agent runs it for the people who use
-Muse. Earlier versions of the model are not read.
+irodori-cpu runs Irodori-TTS v5-Small-MF (Aratako/Irodori-TTS-v5-Small-MF) at 4 steps, Irodori-TTS v5-Small
+(Aratako/Irodori-TTS-v5-Small) at 40 guided steps and DeNA's two distillations of v5-Small by PDD
+(dena-ai/Irodori-TTS-v5-Small-PDD-4step and -2step) at 4 and 2 steps on the CPU, as fast as a 4-vCPU x86 machine
+allows, so that each model runs where there is no GPU. Its first target is the VM of Muse, where an agent runs it for
+the people who use Muse. Earlier versions of the model are not read.
 
 ## What it is for
 
@@ -16,9 +17,15 @@ Muse. Earlier versions of the model are not read.
   `--low-memory` packs each stage's weights when it runs and frees them after, for those who need the memory more.
 - A voice is computed once: what the reference recording gives is kept in a voice file and reused for every sentence.
 - A text with v5's tags (`[笑い]` and the scoped ones) in the voice of a reference, or without one (voice `none`), with
-  the style caption (`instructions`) on both models and the voice caption (`voice_caption`, for voice `none`) on
-  v5-Small, whose MF version was not trained with it and refuses it. v5-Small runs speech.cpp's guidance with the
-  file's defaults: the text, tag, speaker, voice caption and style branches as rows of one DiT pass.
+  the style caption (`instructions`) on every model and the voice caption (`voice_caption`, for voice `none`) on
+  v5-Small and the PDD models; the MF version was not trained with it and refuses it. v5-Small runs speech.cpp's
+  guidance with the file's defaults: the text, tag, speaker, voice caption and style branches as rows of one DiT pass.
+  The MF and PDD models learned the guidance and take none; a PDD model takes no `steps` either, as each of its steps
+  has an output head of its own.
+- Which model for what, decided with the user (2026-12-17): v5-Small-MF is the default; PDD2 samples in half of MF's
+  time and runs 1.26 times as fast in all, but slurs a long continuation; PDD4 runs at MF's speed and is there for its
+  accuracy on long continuations and for voice captions, not for speed (PDD, below). With a distilled decoder of the
+  codec PDD4 runs 1.5 to 1.8 times as fast as with the own one.
 - A continuation of speech, as speech.cpp 0.18.0 has it for v5 (ROADMAP.md 7): the speech a request follows (the
   worker's `chunk` lines, serve's `original_audio`, say's `--original-audio`) and its words (`original_text`), refused
   apart as speech.cpp refuses them. As the official runtime does, the codec's encoder brings that speech to a latent, of
@@ -42,18 +49,20 @@ Muse. Earlier versions of the model are not read.
   within its bounds (`tests/bounds.h`) and its CER, becomes the default and takes no option; one that rounds more than
   a precision promises becomes a part of `--precision`; one that computes something else (fewer steps, branches
   skipped) is an option of its own, by speech.cpp's name where it has one.
-- One binary runs both models and tells them apart by the file's keys (`irodori-tts.flow`,
-  `irodori-tts.caption_condition`). It reads the F16 and Q8_0 GGUF files speech.cpp 0.16.0
-  makes of them (`Irodori-TTS-1.3B-MF-v5-F16.gguf`, `Irodori-TTS-1.3B-v5-F16.gguf` and their Q8_0 files) with its own
+- One binary runs every model and tells them apart by the file's keys (`irodori-tts.flow`: `rf_velocity`, `meanflow`
+  or `pdd`; `irodori-tts.caption_condition`). It reads the F16 and Q8_0 GGUF files speech.cpp 0.16.0 makes of v5-Small
+  and v5-Small-MF (`Irodori-TTS-1.3B-v5-F16.gguf`, `Irodori-TTS-1.3B-MF-v5-F16.gguf` and their Q8_0 files) and 0.19.0
+  of the PDD models (`Irodori-TTS-1.3B-PDD-4step-v5-F16.gguf`, the 2-step one and their Q8_0 files) with its own
   reader; nothing of ggml is linked. A Q8_0 file runs at every precision: int8 rounds its values again to a scale for
   each row, and f32 keeps them in half precision.
-- The codec's decoder is the file's own or, where the file holds them, one of DeNA's two distilled ones (`w768-48k`,
-  `w384-48k`), chosen by a request's `codec_decoder` as in speech.cpp 0.19.0. They compute something else, so the own
-  one (`original`) is the default, and nothing of them is read before a request names one.
+- The codec's decoder is the file's own or, where the file holds them (the PDD files alone), one of DeNA's two
+  distilled ones (`w768-48k`, `w384-48k`), chosen by a request's `codec_decoder` as in speech.cpp 0.19.0. They compute
+  something else, so the own one (`original`) is the default, and nothing of them is read before a request names one.
 - It needs nothing of speech.cpp to run: `irodori-cpu pull` fetches those files from the repositories, revisions and
-  SHA-256 that speech.cpp 3df264c's catalog pins (`tools/models.cpp`), into speech.cpp's model folder so that the two
-  share them, and `irodori-cpu voice` makes voice files as `speech voice` does, the same file for the same latent.
-  speech.cpp is run beside it only to compare outputs and speed.
+  SHA-256 that speech.cpp's catalog pins (3df264c for v5-Small and v5-Small-MF, 039751a for the PDD models;
+  `tools/models.cpp`), into speech.cpp's model folder so that the two share them, and `irodori-cpu voice` makes voice
+  files as `speech voice` does, the same file for the same latent. speech.cpp is run beside it only to compare outputs
+  and speed.
 - A program talks to it as it talks to `speech worker` (JSON Lines on stdin and stdout), so that a program written for
   speech.cpp's worker only chooses which process to start. Requests take speech.cpp's options by its names and are
   refused as speech.cpp refuses them, with its error codes (`invalid_argument`, `out_of_range`, `unsupported`) and the
@@ -1454,11 +1463,11 @@ the codec, synthesis, DiT, continuation and encoder checks on `sme` and `dotprod
 
 ### PDD
 
-We checked DeNA's 4- and 2-step distillations (641cb97 on an Apple M5, 2026-12-17) against the model card's
-`sample_pdd()` as run by speech.cpp 0.19.0's `dump.py`. Both ran noref-short, ref-tags, voice-caption,
-fixed-seconds, continuation-wav and continuation-latent. PDD2 also ran long-continuation. On `plain`, `sme`,
-`i8mm`, `dotprod` and `neon`, the times of every step matched exactly. The normalized text and token ids
-matched on every synthesis dump. Each model passed the 183 cases of `text_cases.py` and the four long inputs.
+DeNA's 4- and 2-step distillations were checked on an Apple M5 (641cb97, 2026-12-17) against the model card's
+`sample_pdd()` as speech.cpp 0.19.0's `dump.py` runs it, on the dumps noref-short, ref-tags, voice-caption,
+fixed-seconds, continuation-wav and continuation-latent of each model and PDD2's long-continuation. On `plain`, `sme`,
+`i8mm`, `dotprod` and `neon` the times of every step were the official ones exactly, the normalized text and the token
+ids matched on every synthesis dump, and each model passed the 183 cases of `text_cases.py` and its four long inputs.
 
 | SNR against the official implementation in dB | F16 at f32 | Q8_0 at int8 |
 |---|---|---|
@@ -1472,43 +1481,68 @@ matched on every synthesis dump. Each model passed the 183 cases of `text_cases.
 | PDD4 synthesis from the official noise, length, speaker condition and history | 14.0 to 57.4 | 3.2 to 21.4 |
 | PDD2 synthesis | 28.4 to 51.2 | 2.0 to 16.0 |
 
-All 130 syntheses gave the official sample count. Predicted separately, the new text's own length differed by
-one frame on PDD2's long-continuation alone. The official 615.4952 rounded to 615, F16's 615.5106 and Q8_0's
-615.9707 to 616. The two shorter continuations took 69 and 63 frames by the joined texts as before, against
-the new texts' own 60 and 56.
+All 130 syntheses gave the official sample count. The new text's own length, predicted apart, was one frame off on
+PDD2's long-continuation alone: the official 615.4952 rounded to 615, F16's 615.5106 and Q8_0's 615.9707 to 616. The
+two shorter continuations took 69 and 63 frames by the joined texts, against the new texts' own 60 and 56.
 
-On `sme` with 4 threads, v5-Small and v5-Small-MF gave the same audio byte for byte and the same counts of
-multiply-adds as fe163a0 on 96 requests. Each file (F16 and Q8_0) ran at f32, bf16 and int8, with and without
-`--low-memory`, with one and two syntheses at once. One request used the default steps without a reference
-and had a voice caption on v5-Small. The other used a tag, a reference and instructions at 3 steps.
+On `sme` with 4 threads, v5-Small and v5-Small-MF gave fe163a0's audio byte for byte and its counts of multiply-adds in
+96 requests: each file (F16 and Q8_0) at f32, bf16 and int8, with and without `--low-memory`, with one and two
+syntheses at once, one request at the default steps without a reference (with a voice caption on v5-Small) and one with
+a tag, a reference and instructions at 3 steps.
 
-The same M5 (booted December 13 at 13:09 JST, SME2, 4 performance cores, no steal counter on macOS) ran
-`sme` on 4 threads with Q8_0 at int8. Each `say` took the same voice file, seed 3 and the sentence
-「ある日、町いちばんの時計職人のもとに、針の動かない古い懐中時計が持ち込まれました。」
-Every model gave 199 frames and 7.96 s. Each run changed the order over 8 rounds after a warm-up, alternating
-fe163a0's MF with 641cb97's MF and both PDDs. The pairs are the median seconds of sampling and of the whole
-command, loading and writing the WAV included. The last two columns give the first run's median peak RSS and
-the share of the 4 threads' SMOPA peak used in sampling (4,275 G ops/s, memory read 83 GB/s).
+The same M5 (booted 2026-12-13 04:09 UTC, 4 performance cores, no steal counter on macOS), `sme` on 4 threads, the
+Q8_0 files at int8: each `say` took the same voice file, seed 3 and the sentence
+「ある日、町いちばんの時計職人のもとに、針の動かない古い懐中時計が持ち込まれました。」, and every model gave 199 frames
+(7.96 s). Each run took 8 rounds after a warm-up, the order changed each round, of fe163a0's MF, 641cb97's MF and the
+two PDD models. The pairs are the median seconds of the sampling and of the whole command, the load and the WAV file
+included; the peak resident memory is run 1's median, and the share is the sampling's of the 4 threads' SMOPA peak
+(4,275 G operations a second; memory reads 83 GB/s).
 
-| Model | Run 1 | Run 2 | Run 3 | MiB | Share |
+| Model | Run 1 | Run 2 | Run 3 | Peak memory | Share |
 |---|---|---|---|---|---|
-| v5-Small-MF on fe163a0 | 0.182 / 0.599 | 0.398 / 1.025 | 0.670 / 1.465 | 1,824 | 56% |
-| v5-Small-MF | 0.182 / 0.595 | 0.390 / 1.002 | 0.704 / 1.502 | 1,824 | 56% |
-| PDD4 | 0.181 / 0.596 | 0.401 / 1.187 | 0.635 / 1.505 | 1,841 | 57% |
-| PDD2 | 0.091 / 0.507 | 0.156 / 0.831 | 0.325 / 1.176 | 1,840 | 56% |
+| v5-Small-MF on fe163a0 | 0.182 / 0.599 s | 0.398 / 1.025 s | 0.670 / 1.465 s | 1,824 MiB | 56% |
+| v5-Small-MF | 0.182 / 0.595 s | 0.390 / 1.002 s | 0.704 / 1.502 s | 1,824 MiB | 56% |
+| PDD4 | 0.181 / 0.596 s | 0.401 / 1.187 s | 0.635 / 1.505 s | 1,841 MiB | 57% |
+| PDD2 | 0.091 / 0.507 s | 0.156 / 0.831 s | 0.325 / 1.176 s | 1,840 MiB | 56% |
 
-PDD2 took half the multiply-adds of PDD4 in sampling (109,704,458,240 against 219,408,916,480, MF
-219,437,752,320). Its whole command took 15 to 22% less time than MF's. PDD4 showed no repeatable gain.
-Other agents shared the machine. Even within run 1 MF took 0.593 to 1.040 s, and in every round of run 3
-another process reached at least 3 cores. On v5-Small at 40 steps the same comparison with fe163a0 (4, 5 and
-4 rounds) gave 8.897 to 4.842, 6.385 to 6.427 and 7.511 to 6.305 s. The spread hides small changes on either
-existing model.
+PDD2's sampling took half of PDD4's multiply-adds (109,704,458,240 against 219,408,916,480; MF 219,437,752,320), and
+its whole command 15 to 22% less time than MF's; PDD4 gained nothing that repeated. Other agents shared the machine:
+within run 1 MF took 0.593 to 1.040 s, and in every round of run 3 another process held 3 cores or more. v5-Small at 40
+steps against fe163a0 (4, 5 and 4 rounds) gave 8.897 to 4.842, 6.385 to 6.427 and 7.511 to 6.305 s, so the spread
+there hides small changes on either existing model.
+
+On the development machine (booted 2026-12-16 06:59 UTC, steal 0%, GCC 13), 7eeb49b passed the voice, DiT, synthesis
+and codec checks at f32 from the F16 files and at int8 from the Q8_0 files on `avx512` and `avx2`, on the six dumps of
+each model, and the encoder and text checks; worker-check passed on v5-Small-MF, PDD4 and PDD2, serve-check with the
+four models, and a PDD model refused `--steps`. Its kernels' and codec's object files were d15f082's byte for byte, and
+8 `say` runs of v5-Small and v5-Small-MF (int8 and f32, bf16, a voice caption, `--low-memory`) gave d15f082's audio
+byte for byte.
+
+The 20 sentences (152.0 s of speech) through the worker in a voice file, the Q8_0 files at int8, on the merged build of
+the PDD and decoder branches (22da4d9), the models in turn, 3 rounds: RTFx's medians and the rounds' range, and the
+sampling's seconds summed over the sentences.
+
+| Model | Under `CPUQuota=150%`, 2 threads | Sampling | 4 threads | Sampling |
+|---|---|---|---|---|
+| v5-Small-MF | 8.478 (8.429 to 8.487) | 7.39 s | 11.939 (11.854 to 11.950) | 5.45 s |
+| PDD4 | 8.436 (8.397 to 8.451) | 7.50 s | 11.874 (11.860 to 11.921) | 5.47 s |
+| PDD2 | 10.672 (10.661 to 10.725) | 3.66 s | 15.156 (15.154 to 15.166) | 2.73 s |
+
+PDD2 runs 1.26 and 1.27 times as fast as v5-Small-MF, its sampling in half the time, its codec as long as MF's; PDD4
+runs at MF's speed, 0.5% slower, its sampling 1.5% and 0.4% longer. The peak memory was 913 and 931 MiB against
+MF's 904 and 922. The user's condition (2026-12-17) was that a PDD model go in only if it synthesized faster than
+v5-Small-MF at the same precision and threads. PDD2 met it. PDD4 did not, and the user took it into 0.2.0 all the same
+for its accuracy and its voice captions, which MF refuses: speech.cpp's docs give a paragraph of 30 sentences, each
+piece continuing the speech before it, heard at a CER of 5.61% from PDD4, 6.89% from v5-Small-MF, 19.9% from PDD2 and
+2.97% from v5-Small (the voice none, seeds 1 to 6, Q8_0, qwen3-asr-1.7b); PDD2 slurs words where it continues a long
+stretch of speech, and so does the official runtime. With a distilled decoder PDD4 runs faster than MF (The distilled
+codec decoders, below).
 
 ### The distilled codec decoders
 
 DeNA's two distilled decoders of the codec, `codec_decoder` `w768-48k` and `w384-48k` as speech.cpp 0.19.0 names them,
 have the own decoder's layers and rates with 768 and 384 channels after `conv_in` where it has 1,536. Their last units
-have 48 and 24 channels, so the DFT's conv1 takes multiples of 8 channels since 266714e, where it took multiples of 16.
+have 48 and 24 channels, so the DFT's conv1 takes multiples of 8 channels since b91d9fb, where it took multiples of 16.
 Through the worker, 14.6 s of speech took 442.6 G multiply-adds in the own decoder, 102.9 in w768-48k and 26.3 in
 w384-48k. A file without the key `irodori-tts.codec.distilled_decoders`, as the pinned ones are, refuses the option.
 
@@ -1531,9 +1565,8 @@ distilled decoders to 30 dB at bf16, where it holds the codec's own to 35, and t
 The x86 sets ran on the M5 alone, on pdd4-noref-short: the AVX-512 ones and `amx` through SIMDe, `avx2` and `avx-vnni`
 under Rosetta (vpdpbusd and the tiles emulated). They fell within the table's ranges, and `kernels-check` passed on all
 ten sets with the narrow shapes, int8 equal to plain's to the bit. Both checks ran under AddressSanitizer too without a
-report, but `avx512-skx`, and `codec-check` on `amx` past f32. No x86 CPU has run the distilled decoders yet, nor timed
-them. The own decoder gave fe163a0's samples and stages byte for byte on the eleven sets, plain among them, at f32, bf16
-and int8.
+report, but `avx512-skx`, and `codec-check` on `amx` past f32. The own decoder gave fe163a0's samples and stages byte
+for byte on the eleven sets, plain among them, at f32, bf16 and int8.
 
 A decoder pass of 640 frames (25.6 s of speech, pdd2-long-continuation) on the M5, each build and decoder in turn, the
 medians of 7 rounds on `sme` at int8 and f32 with 4 threads, 5 on `dotprod` and 3 otherwise (2026-12-17, other agents'
@@ -1561,11 +1594,62 @@ w384-48k and 986 with both; with `--low-memory` 539, 563, 548 and 568 MiB, and 4
 w768-48k or w384-48k. Without `--low-memory` the own decoder is packed at load whatever the requests name. How the
 distilled decoders sound was not measured here.
 
+On the development machine (booted 2026-12-16 06:59 UTC, steal 0%) the merged build of the PDD and decoder branches
+(22da4d9) passed `kernels-check` on `avx512`, `avx512-vnni`, `avx512-skx`, `avx-vnni` and `avx2` built with GCC 13 and
+GCC 11, and `tests/isa-audit.py` with both. `codec-check` on the same five dumps, PDD4's F16 file at f32 and bf16 and
+its Q8_0 file at int8, gave the same samples on `avx512` and `avx2`, in dB:
+
+| Samples | f32 | bf16 | int8 |
+|---|---|---|---|
+| The codec's own | 113.6 to 115.5 | 46.1 to 47.1 | 28.4 to 31.4 |
+| w768-48k | 117.5 to 118.5 | 46.1 to 47.3 | 31.3 to 32.7 |
+| w384-48k | 114.1 to 116.9 | 41.2 to 44.7 | 28.8 to 30.1 |
+
+The own decoder printed d15f082's values to every digit on v5-Small's dumps at f32, bf16 and int8; 7 `say` runs of
+v5-Small and v5-Small-MF gave d15f082's audio byte for byte, and PDD4 at int8 and PDD2 at f32 7eeb49b's;
+worker-check and serve-check passed, and v5-Small-MF refused `--codec-decoder`.
+
+The 20 sentences (152.0 s of speech) through the worker on the same boot, PDD4's Q8_0 file at int8 in a voice file, the
+decoders in turn, 3 rounds: RTFx's medians and the rounds' range, and the codec's seconds summed over the sentences.
+
+| Decoder | Under `CPUQuota=150%`, 2 threads | Codec | 4 threads | Codec | Peak memory |
+|---|---|---|---|---|---|
+| The codec's own | 8.455 (8.425 to 8.489) | 9.60 s | 11.904 (11.851 to 11.924) | 6.55 s | 913 / 931 MiB |
+| w768-48k | 12.872 (12.852 to 12.888) | 3.39 s | 17.787 (17.781 to 17.831) | 2.31 s | 905 / 906 MiB |
+| w384-48k | 15.083 (15.071 to 15.100) | 1.65 s | 20.828 (20.808 to 20.848) | 1.09 s | 841 / 849 MiB |
+
+w768-48k takes the codec's time to 0.35 of the own decoder's and w384-48k to 0.17, so PDD4 runs 1.52 and 1.78 times
+as fast under the quota with them, and 1.49 and 1.75 times on 4 threads, where v5-Small-MF runs at 8.478 and 11.939.
+The worker packs the own decoder at load whatever the requests name, and the peak memory still fell with w384-48k.
+The user's condition (2026-12-17) was that the decoders go in only if they cut the codec's time and the own decoder
+stayed as fast; it did.
+
+The merged build ran the existing models as d15f082 did, on the same boot, the two builds alternately, 3 rounds,
+v5-Small-MF's and v5-Small's Q8_0 files at int8 and v5-Small-MF's F16 file at f32, the audio the same byte for byte in
+every run:
+
+| Run | d15f082 | Merged (22da4d9) |
+|---|---|---|
+| v5-Small-MF, under `CPUQuota=150%`, 2 threads | 8.465 (8.462 to 8.470) | 8.469 (8.459 to 8.484) |
+| v5-Small-MF, 4 threads | 11.913 (11.890 to 11.939) | 11.942 (11.903 to 11.947) |
+| v5-Small at 8 steps, 4 threads | 5.371 (5.366 to 5.374) | 5.351 (5.342 to 5.360) |
+| The same, again | 5.373 (5.357 to 5.379) | 5.358 (5.338 to 5.368) |
+| The same, again | 5.370 (5.367 to 5.374) | 5.370 (5.359 to 5.403) |
+| v5-Small-MF at f32, under `CPUQuota=150%`, 2 threads | 2.714 (2.710 to 2.714) | 2.718 (2.712 to 2.725) |
+| v5-Small-MF at f32, 4 threads | 3.690 (3.683 to 3.691) | 3.683 (3.679 to 3.685) |
+
+v5-Small's first 3 rounds stood 0.4% apart, its sampling 21.00 against 21.09 s, though the DiT's, the sampler's and the
+products' object files were d15f082's byte for byte. The second series added the merged code with 7eeb49b's DFT
+kernels, which ran as the merged build did (5.359); the third added 7eeb49b, and 7eeb49b with 6,128 bytes of padding in
+`tools/main.cpp` that put its int8 products at the merged build's addresses, which ran at 5.376 and 5.373. Over the
+9 rounds the merged build ran at 5.359 and d15f082 at 5.371, 0.2% apart, the merged build's range covering
+d15f082's: the rounds' spread, not the code. The f32 rows were run when the README's run of the merged build gave
+v5-Small-MF at f32 on 4 threads 3.651 where d15f082's had given 3.852; alternately the two ran alike, so one run's
+number moves by 5% at f32 between hours of one boot.
+
 ### Open questions
 
-- The distilled codec decoders have not run on an x86 CPU (above). The DFT's AVX-512 loops take each vector's first
-  channel from a `min` since 266714e, for the codec's own decoder too, whose speed there is to be compared with
-  fe163a0's.
+- How the distilled codec decoders sound was measured by speech.cpp alone (UTMOS and CER in its docs), not here.
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.
 - On the M5 more threads than its 4 performance cores ran faster under other agents' load (The ARM sets, above), the
   rounds 30% apart; whether the default should take the efficiency cores too waits for a quiet machine.
