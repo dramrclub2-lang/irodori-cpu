@@ -134,41 +134,45 @@ private:
     const std::time_t created_ = std::time(nullptr);
 };
 
-// Only synthesis waits its turn. Removing an abandoned waiter also frees its connection slot.
+// Take a place as soon as the body arrives, so parsing a long input cannot let a shorter one overtake it.
 class SynthesisQueue {
 public:
-    void run(http::Reply & client, const std::function<void()> & synthesize) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (queue_.size() >= 32) throw http::Error{503, "The speech queue is full", "", "server_busy"};
-        queue_.push_back(&client);
-        while (queue_.front() != &client) {
-            if (client.disconnected()) {
-                queue_.erase(std::find(queue_.begin(), queue_.end(), &client));
-                client.close = true;
-                return;
+    class Turn {
+    public:
+        Turn(SynthesisQueue & queue, http::Reply & client) : queue_(queue), client_(client) {
+            std::lock_guard<std::mutex> lock(queue_.mutex_);
+            if (queue_.turns_.size() >= 32) throw http::Error{503, "The speech queue is full", "", "server_busy"};
+            queue_.turns_.push_back(this);
+        }
+        Turn(const Turn &) = delete;
+        Turn & operator=(const Turn &) = delete;
+        ~Turn() {
+            std::lock_guard<std::mutex> lock(queue_.mutex_);
+            auto & turns = queue_.turns_;
+            turns.erase(std::find(turns.begin(), turns.end(), this));
+            queue_.changed_.notify_all();
+        }
+
+        bool wait() {
+            std::unique_lock<std::mutex> lock(queue_.mutex_);
+            while (queue_.turns_.front() != this) {
+                if (client_.disconnected()) {
+                    client_.close = true;
+                    return false;
+                }
+                queue_.changed_.wait_for(lock, std::chrono::milliseconds(200));
             }
-            changed_.wait_for(lock, std::chrono::milliseconds(200));
+            return true;
         }
-        lock.unlock();
-        try {
-            synthesize();
-        } catch (...) {
-            release();
-            throw;
-        }
-        release();
-    }
+    private:
+        SynthesisQueue & queue_;
+        http::Reply & client_;
+    };
 
 private:
-    void release() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        queue_.pop_front();
-        changed_.notify_all();
-    }
-
     std::mutex mutex_;
     std::condition_variable changed_;
-    std::deque<http::Reply *> queue_;
+    std::deque<Turn *> turns_;
 };
 
 std::string take(Values & fields, const std::string & key, const std::string & fallback) {
@@ -179,6 +183,7 @@ std::string take(Values & fields, const std::string & key, const std::string & f
 }
 
 void speech(const std::string & body, http::Reply & reply, const Models & models, SynthesisQueue & queue) {
+    SynthesisQueue::Turn turn(queue, reply);
     auto fields = parse_speech_object(body);
     Model & model = models.get(take(fields, "model", models.first()));
     const auto input = take(fields, "input", "");
@@ -214,34 +219,38 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
         throw RequestError("invalid_argument", "Give a registered voice to speak several sentences in the same voice", "voice");
     }
     SpeechOutput output(reply, format, rate, stream == "sse", request.seed);
-    queue.run(reply, [&] {
-        std::atomic<bool> stop{false};
-        std::exception_ptr failure;
-        request.cancelled = [&] {
-            if (!stop && reply.disconnected()) stop = true;
-            return stop.load();
-        };
-        // Codec callbacks are ordered, but may run on pool threads. Rethrow only after all of them have joined.
-        const auto send = [&](const float * s, int64_t n) {
-            if (stop) return;
-            try {
-                output.write(s, (size_t) n);
-            } catch (...) {
-                failure = std::current_exception();
-                stop = true;
-            }
-        };
-        for (const auto & sentence : sentences) {
-            request.text = sentence;
-            model.synth.synthesize(request, found->second, send);
-            if (failure) std::rethrow_exception(failure);
-            if (stop) {
-                reply.close = true;
-                return;
-            }
+    if (!turn.wait()) return;
+    std::atomic<bool> stop{false};
+    std::exception_ptr failure;
+    request.cancelled = [&] {
+        if (!stop && reply.disconnected()) stop = true;
+        return stop.load();
+    };
+    // Codec callbacks are ordered, but may run on pool threads. Rethrow only after all of them have joined.
+    const auto send = [&](const float * s, int64_t n) {
+        if (stop) return;
+        try {
+            output.write(s, (size_t) n);
+        } catch (...) {
+            failure = std::current_exception();
+            stop = true;
         }
-        output.finish();
-    });
+    };
+    for (const auto & sentence : sentences) {
+        request.text = sentence;
+        try {
+            model.synth.synthesize(request, found->second, send);
+        } catch (const RequestError & e) {
+            if (e.option == "text") throw RequestError(e.code, e.what(), "input");
+            throw;
+        }
+        if (failure) std::rethrow_exception(failure);
+        if (stop) {
+            reply.close = true;
+            return;
+        }
+    }
+    output.finish();
 }
 
 }  // namespace
@@ -254,10 +263,16 @@ int run_server(CommandLine & o, const Kernels & kernels) {
     http::listen(o.http, [&](const http::Request & r, http::Reply & reply) {
         const std::string prefix = "/v1/models/";
         if (r.path == "/v1/audio/speech") {
-            if (r.method != "POST") throw http::Error{405, "Use POST for speech"};
+            if (r.method != "POST") {
+                reply.headers += "Allow: POST, OPTIONS\r\n";
+                throw http::Error{405, "Use POST for speech"};
+            }
             speech(r.body, reply, models, queue);
         } else if (r.path == "/health" || r.path == "/v1/models" || r.path.rfind(prefix, 0) == 0) {
-            if (r.method != "GET") throw http::Error{405, "Use GET for this endpoint"};
+            if (r.method != "GET") {
+                reply.headers += "Allow: GET, OPTIONS\r\n";
+                throw http::Error{405, "Use GET for this endpoint"};
+            }
             if (r.path == "/health") reply.send(200, "{\"status\":\"ok\"}");
             else if (r.path == "/v1/models") reply.send(200, models.list());
             else reply.send(200, models.info(r.path.substr(prefix.size())));

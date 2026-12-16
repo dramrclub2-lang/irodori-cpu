@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import subprocess
 import sys
@@ -70,6 +71,11 @@ def error(response, status=400, code="invalid_argument", param=None):
 
 
 def protocol(port):
+    with socket.create_connection(("127.0.0.1", port), 10) as sock:
+        sock.sendall(b"GET /health HTTP/1.1\nHost: localhost\n\n")
+        response = http.client.HTTPResponse(sock)
+        response.begin()
+        error(response)
     for line, headers, status, code in [
         ("GET", "", 400, "invalid_argument"),
         ("GET /hea lth HTTP/1.1", "", 400, "invalid_argument"),
@@ -140,7 +146,7 @@ def controls(port):
             ("steps", 1.1, "invalid_argument"), ("instructions", [], "invalid_argument"),
             ("voice_caption", "a", "unsupported"), ("original_audio", "x", "unsupported"),
             ("original_text", "x", "unsupported"), ("typo", None, "unsupported"),
-            ("another", True, "unsupported"), ("stream_format", "json", "invalid_argument"),
+            ("another", True, "unsupported"), ("text", "a", "unsupported"), ("stream_format", "json", "invalid_argument"),
             ("sample_rate", 48000, "invalid_argument"), ("response_format", "bad", "unsupported"),
         ]:
             error(request(conn, body={**BASE, name: value}), code=code, param=name)
@@ -182,7 +188,7 @@ def audio(port, reference):
         def get(**values):
             return request(conn, body={**BASE, **values})
 
-        wav = success(get(model="tts-1"), "audio/wav")
+        wav = success(get(model="tts-1", response_format="wav"), "audio/wav")
         assert wav == reference
         raw = pcm(wav)
         assert raw == success(get(response_format="pcm", sample_rate=48000), "audio/pcm")
@@ -202,6 +208,14 @@ def audio(port, reference):
         assert one + one == two
         guided = success(get(model=RF, voice_caption="低い声", instructions="明るく", response_format="wav"), "audio/wav")
         assert len(pcm(guided)) == len(raw) and pcm(guided) != raw
+        # The second sentence is empty after normalization, when the first has already gone out.
+        broken = get(input="はい。▼", voice="me", response_format="pcm", stream_format="sse")
+        msg = event(broken)
+        assert msg["type"] == "speech.audio.delta"
+        while msg["type"] == "speech.audio.delta":
+            msg = event(broken)
+        assert msg["type"] == "error" and msg["error"]["param"] == "input" and not broken.read()
+        assert success(request(conn, "/health")) == {"status": "ok"}
     print(f"Audio passed: say == WAV == PCM48 == decoded FLAC ({len(raw) // 2} samples), PCM24, SSE, both models and repeated sentences")
 
 
@@ -217,17 +231,24 @@ def disconnect(port):
         client.request("POST", SPEECH, json.dumps({**BASE, "steps": 10000}), AUTH)
         time.sleep(0.3)
         responsive()
-        client.close()
-        error(request(other, body={**BASE, "speed": -1}), code="out_of_range", param="speed")
+        with contextlib.closing(connect(port)) as first, contextlib.closing(connect(port)) as second:
+            first.request("POST", SPEECH, json.dumps({**BASE, "response_format": "pcm"}), AUTH)
+            time.sleep(0.1)
+            second.request("POST", SPEECH, json.dumps({**BASE, "response_format": "pcm"}), AUTH)
+            assert not select.select([first.sock, second.sock], [], [], 0.1)[0]
+            client.close()
+            ready = select.select([first.sock, second.sock], [], [], 30)[0]
+            assert first.sock in ready
+            assert success(first.getresponse(), "audio/pcm") == success(second.getresponse(), "audio/pcm")
         with contextlib.closing(connect(port)) as client:
             response = request(client, body={**BASE, "input": "はい。" * 100, "voice": "me",
                                              "stream_format": "sse", "response_format": "pcm"})
             assert event(response)["type"] == "speech.audio.delta"
             responsive()
             response.close()
-        error(request(other, body={**BASE, "speed": -1}), code="out_of_range", param="speed")
+        assert success(request(other, body={**BASE, "response_format": "pcm"}), "audio/pcm")
         assert success(request(other, "/health")) == {"status": "ok"}
-    print("Health and models during synthesis, cancellation while sampling and mid-stream passed")
+    print("Health and models during synthesis, FIFO, cancellation while sampling and mid-stream passed")
 
 
 def main():

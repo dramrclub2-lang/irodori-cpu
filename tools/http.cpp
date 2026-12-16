@@ -157,9 +157,12 @@ Request read_request(int fd, std::string & buffer, const Config & config, Reply 
             return;
         }
     };
-    size_t end;
-    while ((end = buffer.find("\r\n\r\n")) == buffer.npos) {
+    size_t end, checked = 0;
+    while ((end = buffer.find("\r\n\r\n", checked > 3 ? checked - 3 : 0)) == buffer.npos) {
         if (buffer.size() >= kHeaders) throw Error{431, "Headers exceed 16 KiB", "", "out_of_range"};
+        for (; checked < buffer.size(); checked++) {
+            if (buffer[checked] == '\n' && (!checked || buffer[checked - 1] != '\r')) throw Error{400, "Expected CRLF after the line"};
+        }
         more();
     }
     if (end + 4 > kHeaders) throw Error{431, "Headers exceed 16 KiB", "", "out_of_range"};
@@ -194,7 +197,7 @@ void connection(int fd, const Config & config, const Handler & handle) {
             if (!read) reply.close = true;
             reply.fail(e);
         } catch (const RequestError & e) {
-            reply.fail({400, e.what(), e.option == "text" ? "input" : e.option, e.code});
+            reply.fail({400, e.what(), e.option, e.code});
         } catch (const std::exception & e) {
             std::fprintf(stderr, "serve: %s\n", e.what());
             reply.fail({500, "The request failed", "", "internal"});
