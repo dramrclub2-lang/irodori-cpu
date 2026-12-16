@@ -131,7 +131,7 @@ Muse. Earlier versions of the model are not read.
 - `serve` (ROADMAP.md 8): `tools/server.*` the OpenAI speech API on `tools/http.*`, its own HTTP/1.1 on POSIX
   sockets, and `tools/speech-output.*` the answer in each `response_format`; `src/sentences.*` splits a text into the
   sentences synthesized one by one; `src/audio/` the encoders written here: PCM at 24 kHz through a half-band FIR,
-  FLAC, Opus in Ogg, CELT alone from 56 kbps and SILK for the first 8 kHz with CELT above it below that
+  FLAC, Opus in Ogg, CELT alone from 54 kbps and SILK for the first 8 kHz with CELT above it below that
   (`opus-*.cpp`: the range coder, the MDCT, the band energies, the allocation as the decoder computes it, PVQ,
   CELT's pitch filter and the analysis that chooses its spreading, boosts and tilt in `opus-analysis.cpp`,
   `opus-pitch.cpp` and `opus-celt.cpp`; `opus-silk*.cpp` SILK's pitch, LPC and LSF analysis, the noise-shaping
@@ -1348,7 +1348,7 @@ precomputed powers, and the filterbank vectorized. Its means became 4.277 / 4.44
 / 4.534 at 96 (4.507 / 4.530) and 4.655 / 4.607 at 128 (4.599 / 4.567), the same in Astra's run and in mine; at 128 kbps
 ViSQOL put it above lame on all 12 sentences, at 64 and 96 kbps on 8. One thread of the M5 encoded 860 to 970 times
 real time where it encoded 30 to 80 (`build/audio-check`, 27.9 s of speech). serve-check passed, and the encoder gave
-the same bytes for any size of the pieces it was given. The user listens before a release.
+the same bytes for any size of the pieces it was given.
 
 The AAC encoder then followed (Astra's branch, 2d0eda1 to f00e409, after Gemini found the first defect and ran out of
 quota): the sections' Huffman costs had saturated once an early band went past a codebook's largest value, so every
@@ -1362,7 +1362,7 @@ band's energy, with up to 500 bits lent to an attack; and the seven pair books a
 and 131.4. Without PNS ViSQOL fell from 4.618 to 4.392 at 64 kbps; PNS above 8 kHz throughout raised PESQ to 4.492 but
 took one sentence's SNR to 18.1 dB, and was not kept. One thread of the M5 encoded 660 to 760 times real time where it
 encoded 20 to 60; serve-check passed, the output was the same for any size of the pieces, and ffmpeg and AudioToolbox
-decoded 120 cases (silence, one sample, an impulse at the end) without a warning. The user listens before a release.
+decoded 120 cases (silence, one sample, an impulse at the end) without a warning.
 
 The Opus encoder then followed (Fable's branch, 193e439 and 9e86eb2). CELT now uses what its decoder already had and
 the encoder left off: the pitch pre-filter, spreading, band boosts and the tilt chosen from an analysis of each frame,
@@ -1396,6 +1396,9 @@ ViSQOL 4.543 to 4.565, PESQ-WB 4.610 to 4.565). The first three commits gave the
 on the M5 Astra measured 211, 208, 201 and 433 times real time against libopus's 153, 151, 146 and 339. The means moved
 by 0.003 at most: ViSQOL / PESQ-WB 4.444 / 4.423, 4.509 / 4.537, 4.536 / 4.598 and 4.621 / 4.549 at 24, 32, 48 and 64
 kbps, the same in Astra's run and mine, at the same rates spent but 32 kbps's 32.5.
+
+The user listened to three sentences of each encoder beside lame, AudioToolbox and libopus (MP3 at 64 and 128
+kbps, AAC at 64 and 96, Opus at 24, 32 and 64) and found them good (2026-12-16).
 
 ### Open questions
 
