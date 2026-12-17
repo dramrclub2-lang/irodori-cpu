@@ -157,7 +157,7 @@ PDD の2つと蒸留した decoder も、同じ VM で `int8` にして測りま
 - [docs/worker.md](docs/worker.md):worker のプロトコル
 - [docs/serve.md](docs/serve.md):OpenAI の音声合成 API として使う方法
 - [docs/accuracy.md](docs/accuracy.md):公式の実装との照合と、速度の測り方
-- [AGENTS.md](AGENTS.md):開発者向けの設計と測定の記録(英語)
+- [AGENTS.md](AGENTS.md):開発者向けの設計と作業の決まり(英語)
 
 ## ライセンス
 

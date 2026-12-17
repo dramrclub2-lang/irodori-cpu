@@ -32,7 +32,7 @@ owns it.
 | the worker's protocol | docs/worker.md |
 | install.sh, the release archive, `update` | README's Install, both languages |
 | how it runs on Muse (threads, memory, what survives) | README's Muse section and `skills/irodori-cpu/SKILL.md` |
-| a headline speed, memory or CER | README's Accuracy and speed and docs/accuracy.md, with AGENTS.md's measurement |
+| a headline speed, memory or CER | README's Accuracy and speed and docs/accuracy.md, with its measurement in irodori-cpu-plan |
 
 The commit that changes the behaviour updates its pages. No test checks the docs' wording.
 
@@ -55,8 +55,8 @@ README.en.md is plain English with short sentences, and says the same as README.
 
 ## Numbers
 
-- A number comes from a measurement recorded in AGENTS.md, with its machine and date there. A page gives the machine in
-  one phrase (GCP の c4d-highcpu-4) and the date once per table.
+- A number comes from a measurement recorded in irodori-cpu-plan, with its machine and date there. A page gives
+  the machine in one phrase (GCP の c4d-highcpu-4) and the date once per table.
 - Speed is RTFx, the seconds of speech made in one second, explained once per page. Memory in GiB, files in GB.
 - A number is the current release's. When a change moves it, measure it again (speed-up skill) and replace it; a page
   never shows the previous value or what changed.

@@ -157,7 +157,7 @@ speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v
 - [docs/worker.md](docs/worker.md): the worker's protocol
 - [docs/serve.md](docs/serve.md): using it as OpenAI's speech API
 - [docs/accuracy.md](docs/accuracy.md): the checks against the official implementation, and how speed is measured
-- [AGENTS.md](AGENTS.md): the design and the measurements, for developers
+- [AGENTS.md](AGENTS.md): the design and the working rules, for developers
 
 ## License
 

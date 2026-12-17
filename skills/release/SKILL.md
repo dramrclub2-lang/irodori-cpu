@@ -23,7 +23,7 @@ irodori-cpu compares its version with the latest tag, and a moved tag would inst
   replaces it (speed-up and docs skills), so a release measures nothing and takes minutes: the tag, CI, the signature
   and the checks of section 4. If a change left a number behind, measure it with `bench/readme-numbers.py` before
   tagging, the precisions on two machines at once (2026-12-15: 8 vCPUs of C4D per region, so two c4d-highcpu-4 in one
-  region), and say in AGENTS.md which rows came from which machine.
+  region), and say in irodori-cpu-plan which rows came from which machine.
 
 ## 2. The version
 
