@@ -1,13 +1,12 @@
 ---
 name: irodori-cpu
-description: Speak Japanese text aloud with irodori-cpu, which runs Irodori-TTS v5 on the CPU alone, on a Linux x86-64 machine without a GPU such as Muse's VM. Covers setting it up, making a voice from a recording, designing a voice in words and keeping it, reading a sentence or a long text into a WAVE file, and the way of speaking. Use when given github.com/nyosegawa/irodori-cpu, or asked to read text aloud, make speech or narration, speak in the voice of a recording, or make or choose a voice (読み上げて、音声にして、ナレーション、この声で話して、声を作って、声の候補、音声合成、irodori-cpu). Not for working on irodori-cpu's own code or releases, transcription, or music.
+description: Speak Japanese text aloud with irodori-cpu, which runs Irodori-TTS v5 on the CPU alone, on a machine without a GPU (Linux on x86-64 or Arm, or a Mac) such as Muse's VM. Covers setting it up, making a voice from a recording, designing a voice in words and keeping it, reading a sentence or a long text into a WAVE file, and the way of speaking. Use when given github.com/nyosegawa/irodori-cpu, or asked to read text aloud, make speech or narration, speak in the voice of a recording, or make or choose a voice (読み上げて、音声にして、ナレーション、この声で話して、声を作って、声の候補、音声合成、irodori-cpu). Not for working on irodori-cpu's own code or releases, transcription, or music.
 ---
 
 # Speaking with irodori-cpu
 
 irodori-cpu turns Japanese text into a WAVE file, in the voice of a recording, a voice made from words, or a voice the
-model picks. It runs on the CPU alone and needs about 1 GiB of memory at `--precision int8`; run one irodori-cpu
-process at a time.
+model picks. It runs on the CPU alone and needs about 1 GiB of memory; run one irodori-cpu process at a time.
 
 The user says what to read and, perhaps, in which voice. Everything else is yours: they need not name files, models or
 options. The paths below are Muse's, where only `/home/hatch` survives a replaced VM; elsewhere put `$HOME` in place of
@@ -45,7 +44,7 @@ Choose by what the user gave, and never assume a file the user did not give:
 | nothing about the voice | `irodori-tts-v5-mf --voice none`: the model picks a voice |
 | a voice kept before (「この前の声で」, a name in `voices/notes.md`) | `irodori-tts-v5-mf --voice /home/hatch/irodori/voices/<name>.voice.gguf` |
 | a recording (attached, or a path) | a voice file made from it: `irodori-cpu voice REC.wav /home/hatch/irodori/voices/<name>.voice.gguf` |
-| a voice in words (「落ち着いた低い男性の声で」) | for one sentence, `irodori-tts-v5 --voice none --voice-caption "..."`; for more, make the voice (step 3) |
+| a voice in words (「落ち着いた低い男性の声で」) | for one sentence, `irodori-tts-v5-pdd4 --voice none --voice-caption "..."`; for more, make the voice (step 3) |
 
 - **A recording** is a WAVE file of one person speaking clearly, without music or other voices, a few seconds to 120 s.
   An attached file is wherever the chat put it; if you cannot find it, ask for it rather than speak in another voice.
@@ -59,19 +58,20 @@ Choose by what the user gave, and never assume a file the user did not give:
 
 ## 3. Making a voice to keep
 
-A voice in words needs `irodori-tts-v5`, several times slower than `irodori-tts-v5-mf`, and drawn again every request.
-So design it with v5 once, keep it in a voice file, and speak with MF from then on.
+A voice in words needs `irodori-tts-v5-pdd4` (DeNA's distillation of v5, as fast as `irodori-tts-v5-mf`; MF never
+takes one), and each request draws it again. So design it once, keep it in a voice file, and speak with MF from then
+on.
 
 1. **Words.** Two to four plain traits: 「落ち着いた低い男性の声」「明るく若い女性の声」.
 2. **Candidates.** `candidates.py` speaks one text, sad then glad (12 s), in five voices with one worker. On Muse a
-   candidate takes a minute or more, and the first run fetches `irodori-tts-v5` (1.66 GB); say so before starting.
+   candidate takes a few seconds, and the first run fetches `irodori-tts-v5-pdd4` (1.76 GB); say so before starting.
 
    ```sh
    python3 /home/hatch/irodori-cpu/skills/irodori-cpu/scripts/candidates.py /home/hatch/irodori/voices/calm-male \
      --caption "落ち着いた低い男性の声" -- --threads 2 --precision int8
    ```
 
-   Without `--caption` it makes candidates of the model's own voices with `irodori-tts-v5-mf`, faster.
+   Without `--caption` it makes candidates of the model's own voices with `irodori-tts-v5-mf`.
 3. **The user chooses.** You cannot hear them. Give the user the files, and ask which they like and why. If none fits,
    change the words or run again with `--seeds 6,7,8,9,10`.
 4. **Keep it.** `~/.local/bin/irodori-cpu voice /home/hatch/irodori/voices/calm-male/candidate-3.wav
@@ -103,7 +103,6 @@ python3 /home/hatch/irodori-cpu/skills/irodori-cpu/scripts/read-aloud.py /home/h
 - A word read wrongly: write it in hiragana or katakana in the text and read it again.
 - `unsupported` naming `voice_caption`: `irodori-tts-v5-mf` was not trained with voice captions and never takes them;
   make the voice (step 3).
-- An error that the CPU lacks AVX512_BF16 or AVX512_VNNI: leave `--precision` out.
 - The process is killed: another process took the memory; run one at a time. `--precision int8` uses less, and
   `--low-memory` half as much again (430 MiB on Muse) at three quarters of the speed.
 - `update` or `git pull` fails without the network: go on with what is installed.
