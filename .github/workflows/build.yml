@@ -50,6 +50,8 @@ jobs:
           # What update checks a release with, on test keys and fake releases.
           build/signature-check tests/data/signature
           build/update-check tests/data/signature
+          # Malformed GGUF files, such as a voice file from elsewhere, are refused with an error.
+          build/gguf-check
       # A function the other code shares holds no kernel set's instructions, which stopped 0.1.8 on a CPU without them.
       - name: Check that each set's instructions stay in its kernels
         run: python3 tests/isa-audit.py build/irodori-cpu
@@ -106,6 +108,7 @@ jobs:
           build/kernels-check
           build/signature-check tests/data/signature
           build/update-check tests/data/signature
+          build/gguf-check
       # The binary runs on macOS 11 and needs no library but the system's.
       - name: Check what the binary needs
         run: |

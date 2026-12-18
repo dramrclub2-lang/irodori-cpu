@@ -68,6 +68,7 @@ public:
     const std::map<std::string, Value> & values() const { return values_; }
 
 private:
+    void parse();
     const Value & value(const std::string & key) const;
 
     std::string path_;

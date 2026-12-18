@@ -219,6 +219,9 @@ target_link_libraries(parallel-check PRIVATE irodori)
 add_executable(stream-encode tests/stream-encode.cpp)
 target_link_libraries(stream-encode PRIVATE irodori)
 
+add_executable(gguf-check tests/gguf-check.cpp)
+target_link_libraries(gguf-check PRIVATE irodori)
+
 add_executable(voice-check tests/voice-check.cpp)
 target_link_libraries(voice-check PRIVATE irodori)
 

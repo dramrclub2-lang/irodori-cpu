@@ -148,14 +148,14 @@ Voice Synthesizer::load_voice(const std::string & path) const {
     }
     if (file.str("irodori-tts-voice.source") == "embedding") {
         const Tensor & t = file.tensor("speaker");
-        if (t.ne[0] != speaker_dim_) throw std::runtime_error(path + "'s speaker condition does not fit the model");
+        if (t.ne.size() != 2 || t.ne[0] != speaker_dim_) throw std::runtime_error(path + "'s speaker condition does not fit the model");
         Voice v;
         v.speaker.assign(t.f32(), t.f32() + t.elements());
         v.tokens = t.ne[1];
         return v;
     }
     const Tensor & t = file.tensor("latent");
-    if (t.ne[0] != latent_dim_) throw std::runtime_error(path + "'s latent does not fit the model");
+    if (t.ne.size() != 2 || t.ne[0] != latent_dim_) throw std::runtime_error(path + "'s latent does not fit the model");
     return voice_from_latent(std::vector<float>(t.f32(), t.f32() + t.elements()));
 }
 
