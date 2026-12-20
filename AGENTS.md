@@ -23,8 +23,9 @@ there. Without access to it, give the numbers in the commit's body.
   its CER, becomes the default. One that rounds more becomes a part of `--precision`. One that computes something else
   (fewer steps, a continuation, a distilled codec decoder) is an option of its own, by speech.cpp's name, and off by
   default; a request without it gives the same audio, byte for byte.
-- Which model for what (2026-12-17): v5-Small-MF is the default. PDD2 runs about 1.26 times as fast but slurs long
-  continuations. PDD4 runs at MF's speed and is there for accuracy and voice captions, not speed.
+- Which model for what (2026-12-20): v5-Small-MF is the default. On Muse's EPYC 9D25, PDD2 ran 1.23 times as fast
+  as MF with the original decoder and 1.60 times as fast with fast-24k. It slurs long continuations. Use PDD4
+  for accuracy and voice captions.
 - The reading skill's `read-aloud.py` prefers MF with `fast-24k` and offers `--original` for full bandwidth.
   Keep voice candidates and the CLI, worker and server defaults on the original decoder. The worker always sends
   48 kHz PCM. The fast decoder runs at f32 even when the rest of the model uses int8.

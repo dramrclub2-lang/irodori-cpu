@@ -92,7 +92,16 @@ You can also ask for these. Start each request with this repository's URL.
 
 Do not imitate another person's voice without their consent.
 
-Muse's VM has 4 vCPUs and about 1.5 CPUs of work. On an AMD EPYC 9D25, MF with the original decoder made 3.6 seconds of speech per second (0.2.0, 20 sentences, `int8`, 2 threads, 2026-12-17). Fast Decoder has yet to be measured on Muse.
+Muse's VM has 4 vCPUs and can use about 1.5 CPUs. With MF and Fast Decoder, the default for reading aloud, the worker generated **about 2 minutes and 23 seconds of speech in 20.9 seconds**.
+
+The worker read the same 20 sentences (142.6 seconds of speech) in the same voice on one VM. The table shows median synthesis times over three runs, excluding loading (2026-12-20, AMD EPYC 9D25, 0.2.1, `int8`, 2 threads).
+
+| Model | Original decoder | Fast Decoder | Speedup |
+|---|---:|---:|---:|
+| MF | 38.1 s | 20.9 s | 1.83× |
+| PDD2 | 30.9 s | 13.0 s | 2.38× |
+
+The first run takes extra time to download Fast Decoder. See [loading time and time to first audio](docs/accuracy.md#muse-での速度).
 
 ## Models
 
@@ -107,7 +116,7 @@ Every model takes a reference's voice, `--voice none` (the model chooses the voi
 
 - Use the faster v5-Small-MF unless you need more. Use v5-Small to make a voice from a voice caption, or to tune the steps and the guidance.
 - PDD4 runs no faster than MF. It is here for its accuracy when it continues a long text, and for voice captions, not for speed. Asked by speech.cpp to speak a paragraph of 30 sentences, each continuing the speech before it, PDD4 was heard at a CER of 5.61% and MF at 6.89%.
-- PDD2 runs about 1.3 times as fast as MF. It sounds slightly less natural, though, and slurs words when it continues long speech (a CER of 19.9% on the same paragraph). Use it for a short text that should come sooner.
+- PDD2 runs about 1.6 times as fast as MF on Muse when both use Fast Decoder. It sounds slightly less natural, though, and slurs words when it continues long speech (a CER of 19.9% on the same paragraph). Use it for a short text that should come sooner.
 - The PDD files also hold two distilled, smaller decoders of the codec. `--codec-decoder w768-48k` or `w384-48k` turns the latent into audio faster. `w768-48k` sounds as the original decoder does; `w384-48k` slightly less natural.
 - On the command line, all four models can use [Aratako's Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) with `--codec-decoder fast-24k`. The first use downloads about 37 MB. `say` writes a 24 kHz WAVE file. Keep the default 48 kHz decoder to preserve higher frequencies.
 - To use a voice made with v5-Small or PDD on MF, make a voice file from speech made in it.

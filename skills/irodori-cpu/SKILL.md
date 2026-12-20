@@ -80,9 +80,9 @@ on.
 
 ## 4. Reading aloud
 
-Always through `read-aloud.py`, for one sentence or a book: it loads the model once (2 s on Muse when the file was
-read recently, 6 s from disk), reads a sentence at a time, splits one too long at its commas, and writes one WAVE file
-with pauses. Put the text in a file first:
+Use `read-aloud.py` for one sentence or a book. It loads the model once, reads a sentence at a time, splits long
+sentences at commas and writes one WAVE file with pauses. On Muse, allow extra time on the first run. The worker
+took 24 seconds to start with the Fast Decoder download on one EPYC VM (December 2026). Put the text in a file first.
 
 ```sh
 python3 /home/hatch/irodori-cpu/skills/irodori-cpu/scripts/read-aloud.py /home/hatch/irodori/weather.txt \
