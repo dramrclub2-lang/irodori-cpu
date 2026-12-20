@@ -49,6 +49,8 @@ PDD の2つも、speech.cpp 0.19.0 の `dump.py` がモデルカードの `sampl
 
 PDD のファイルにある蒸留した decoder も、公式の decoder の出力と比べました。`f32` では、`w768-48k` が116.9〜119.4 dB、`w384-48k` が113.6〜118.6 dB でした。x86 のカーネルでも同じ照合を通りました。
 
+[Fast Decoder](options.md#音声を作る-decoder-を選ぶ) は、短文、タグ付きの文、前の音声の続きなど6件で、同じ潜在表現から作った 24 kHz の波形を[公式実装](https://github.com/Aratako/Irodori-TTS/blob/883a3ae070f29bee939586025c37f7f68f4d9bd7/irodori_tts/lfm_decoder.py)と比べました。Apple M5 と AMD EPYC 9B45 で、どのカーネルでもサンプル数が一致し、SNR は 100 dB を超えました。これは Fast Decoder の実装が合っているかを確かめる値です。既定の decoder とは音声が変わります。
+
 ## 精度ごとの品質
 
 `bf16` と `int8` では、行列の積の丸めがサンプリングの道筋を変えるので、合成した音声の波形は `f32` と一致しません。品質は、speech-bench の日本語20文を乱数の種2つで読ませ(1206文字)、speech.cpp の `qwen3-asr-1.7b` で聞き取らせた CER で比べました。

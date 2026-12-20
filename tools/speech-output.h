@@ -15,7 +15,7 @@ namespace irodori {
 
 class SpeechOutput {
 public:
-    SpeechOutput(http::Reply & reply, const std::string & format, int rate, bool sse, uint64_t seed);
+    SpeechOutput(http::Reply & reply, const std::string & format, int rate, bool sse, uint64_t seed, bool native_pcm = false);
     void write(const float * samples, size_t n);
     void finish();
 
@@ -26,7 +26,7 @@ private:
 
     http::Reply & reply_;
     const int rate_;
-    const bool sse_, wav_;
+    const bool sse_, wav_, native_pcm_;
     const uint64_t seed_;
     std::string type_;
     Encoder encoder_;

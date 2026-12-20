@@ -8,6 +8,7 @@
 #include <malloc.h>
 #endif
 
+#include "audio/pcm.h"
 #include "error.h"
 #include "loudness.h"
 #include "parallel.h"
@@ -75,15 +76,18 @@ void Synthesizer::ConditionCache::put(const std::string & key, CachedCondition v
     entries[key] = std::move(value);
 }
 
-Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory)
+Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory, std::string fast_path)
     : m_(model), k_(kernels), dit_k_(kernels_at(kernels, p.dit, p.attention)), codec_k_(kernels_at(kernels, p.codec)),
-      low_memory_(low_memory), text_(model, kernels, low_memory) {
+      low_memory_(low_memory), text_(model, kernels, low_memory), fast_path_(std::move(fast_path)) {
     decoders_ = codec_decoders(m_);
     sampler_config_ = read_sampler_config(m_);
     length_limits_ = read_length_limits(m_);
     sample_rate_ = (int) m_.u64("speech.sample_rate");
     codec_hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
+    if (std::find(decoders_.begin(), decoders_.end(), kFastDecoder) != decoders_.end())
+        throw std::runtime_error("fast-24k is reserved for the separate LFM decoder");
+    if (!fast_path_.empty() && sample_rate_ == 48000 && codec_hop_ == 1920 && latent_dim_ == 32) decoders_.push_back(kFastDecoder);
     speaker_dim_ = (int64_t) m_.u64("irodori-tts.speaker.dim");
     tail_.window = (int) m_.u64("irodori-tts.tail.window");
     tail_.std_threshold = (float) m_.f64("irodori-tts.tail.std_threshold");
@@ -115,7 +119,7 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
 
 Synthesizer::Synthesizer(const Synthesizer & base)
     : m_(base.m_), k_(base.k_), dit_k_(base.dit_k_), codec_k_(base.codec_k_), low_memory_(base.low_memory_), text_(base.text_),
-      duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), decoders_(base.decoders_),
+      duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), decoders_(base.decoders_), fast_path_(base.fast_path_),
       sampler_config_(base.sampler_config_), length_limits_(base.length_limits_), sample_rate_(base.sample_rate_),
       codec_hop_(base.codec_hop_), tail_(base.tail_),
       caption_prefix_(base.caption_prefix_), style_prefix_(base.style_prefix_), caption_max_tokens_(base.caption_max_tokens_),
@@ -391,11 +395,30 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     }
     t0 = std::chrono::steady_clock::now();
     scope.emplace(out.stages, Stage::Codec);
-    Codec & codec = this->codec(r.decoder);
-    // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
-    const int decoded = std::min(length.frames, (int) ((samples + codec.hop() - 1) / codec.hop()) + codec.reach());
+    const bool fast = r.decoder == kFastDecoder;
+    const int reach = fast ? FastDecoder::reach : codec(r.decoder).reach();
+    // The samples before the cut depend on no frame beyond the decoder's reach past it.
+    const int decoded = std::min(length.frames, (int) ((samples + codec_hop_ - 1) / codec_hop_) + reach);
     x.resize((size_t) decoded * latent_dim_);
     if (context > 0) x.insert(x.begin(), history.end() - (std::ptrdiff_t) (context * latent_dim_), history.end());
+    if (fast) {
+        if (!fast_) fast_.emplace(fast_path_, k_);
+        out.samples = fast_->decode(x, r.cancelled);
+        if (low_memory_) {
+            fast_.reset();
+            if (k_.release_scratch) parallel_each([&](int64_t) { k_.release_scratch(); });
+            trim_memory();
+        }
+        if (r.cancelled && r.cancelled()) return {};
+        out.samples.erase(out.samples.begin(), out.samples.begin() + context * FastDecoder::hop);
+        out.samples.resize((size_t) ((samples + 1) / 2));
+        if (!r.native_rate) out.samples = upsample_24k(out.samples, samples);
+        if (send) send(out.samples.data(), (int64_t) out.samples.size());
+        out.codec_seconds = seconds_since(t0);
+        scope.reset();
+        return out;
+    }
+    Codec & codec = this->codec(r.decoder);
     const int64_t skip = context * codec.hop();
     int64_t sent = 0, skipped = 0;
     Codec::Emit emit;

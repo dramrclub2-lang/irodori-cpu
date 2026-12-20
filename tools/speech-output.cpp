@@ -6,13 +6,13 @@
 
 namespace irodori {
 
-SpeechOutput::SpeechOutput(http::Reply & reply, const std::string & format, int rate, bool sse, uint64_t seed)
-    : reply_(reply), rate_(rate), sse_(sse), wav_(format == "wav"), seed_(seed), encoder_(select(format)) {}
+SpeechOutput::SpeechOutput(http::Reply & reply, const std::string & format, int rate, bool sse, uint64_t seed, bool native_pcm)
+    : reply_(reply), rate_(rate), sse_(sse), wav_(format == "wav"), native_pcm_(native_pcm), seed_(seed), encoder_(select(format)) {}
 
 SpeechOutput::Encoder SpeechOutput::select(const std::string & format) {
     if (format == "pcm" || wav_) {
         type_ = wav_ ? "audio/wav" : "audio/pcm";
-        return PcmEncoder(rate_);
+        return PcmEncoder(rate_, native_pcm_ ? 24000 : 48000);
     }
     if (format == "flac") {
         type_ = "audio/flac";
@@ -81,7 +81,7 @@ void SpeechOutput::finish() {
         return;
     }
     if (sse_) {
-        const uint64_t count = rate_ == 24000 ? (samples_ + 1) / 2 : samples_;
+        const uint64_t count = rate_ == 24000 && !native_pcm_ ? (samples_ + 1) / 2 : samples_;
         reply_.chunk("data: {\"type\":\"speech.audio.done\",\"seed\":" + std::to_string(seed_) + ",\"samples\":" +
                      std::to_string(count) + ",\"stop\":\"complete\"}\n\n");
     }

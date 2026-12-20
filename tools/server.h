@@ -11,7 +11,7 @@
 namespace irodori {
 
 struct CommandLine {
-    std::string model, text, out, voice, original_audio;
+    std::string model, text, out, voice, original_audio, fast_path;
     std::map<std::string, std::string> voices;
     std::vector<std::pair<std::string, std::string>> flags;
     int threads = 0;

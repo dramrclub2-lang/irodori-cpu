@@ -298,6 +298,15 @@ def audio(port, reference, continuation):
         for name in decoders[1:]:
             other = pcm(success(get(codec_decoder=name, response_format="wav"), "audio/wav"))
             assert len(other) == len(raw) and other != raw, name
+            if name == "fast-24k":
+                native = success(get(codec_decoder=name, response_format="pcm"), "audio/pcm")
+                assert native == memoryview(other).cast("h")[::2].tobytes()
+                count, data = stream(get(codec_decoder=name, response_format="pcm", stream_format="sse"))
+                assert data == native and 2 * count == len(native)
+                sentence = {"voice": "me", "codec_decoder": name, "response_format": "pcm"}
+                one = success(get(input="はい。", **sentence), "audio/pcm")
+                two = success(get(input="はい。はい。", **sentence), "audio/pcm")
+                assert two == one + bytes(2 * round(0.3 * 24000)) + one
         error(get(codec_decoder="w1536-48k"), code="out_of_range" if decoders else "unsupported", param="codec_decoder")
         assert success(request(conn, "/health")) == {"status": "ok"}
     print(f"Audio passed: say == WAV == PCM48 == decoded FLAC ({len(raw) // 2} samples), PCM24, SSE, both models, repeated sentences, "

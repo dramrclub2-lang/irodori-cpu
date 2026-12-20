@@ -60,6 +60,8 @@ irodori-cpu serve irodori-tts-v5-mf irodori-tts-v5 --model-alias tts-1=irodori-t
 
 `instructions` で話し方を、`speed` で速さを指定します。速さの範囲はモデルのファイルに従います。`voice_caption` など [worker のリクエストのオプション](options.md#リクエストのオプション)も同じ名前で使えます。
 
+[Fast Decoder](options.md#音声を作る-decoder-を選ぶ) の音声をそのまま受け取るには、起動前に `irodori-cpu pull fast-24k` を実行して、リクエストに `"codec_decoder":"fast-24k"` と `"response_format":"pcm"` を入れます。
+
 | `response_format` | 受け取る音声 |
 |---|---|
 | `mp3`(既定) | 48 kHz の音声を 128 kbps の MP3 にして、最初の文の音声ができたところから順に返します。 |

@@ -75,7 +75,7 @@ struct Model {
     Synthesizer & lane(int i) { return i == 0 ? synth : *lanes[(size_t) i - 1]; }
 
     Model(const std::string & argument, const CommandLine & o, const Kernels & kernels)
-        : file(model_file(argument)), synth(file, kernels, o.precision, o.low_memory), options(file, synth),
+        : file(model_file(argument)), synth(file, kernels, o.precision, o.low_memory, o.fast_path), options(file, synth),
           defaults(flag_values(o, options, true)), id(catalog_name(synth)) {
         if (synth.sample_rate() != 48000) throw std::runtime_error("serve takes a 48 kHz model");
         voices.emplace("none", Voice{});
@@ -271,7 +271,8 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
     const uint64_t seed = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
     auto request = model.options.request(input, values, seed);
     request.preceding = preceding;
-    SpeechOutput output(reply, format, rate, stream == "sse", request.seed);
+    request.native_rate = rate == 24000 && request.decoder == kFastDecoder;
+    SpeechOutput output(reply, format, rate, stream == "sse", request.seed, request.native_rate);
     if (!turn.wait()) return;
     // With --parallel each slot runs on its own group of threads; alone, on the process's.
     std::optional<ThreadGroup::Use> use;

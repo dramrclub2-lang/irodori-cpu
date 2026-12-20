@@ -107,6 +107,7 @@ Every model takes a reference's voice, `--voice none` (the model chooses the voi
 - PDD4 runs no faster than MF. It is here for its accuracy when it continues a long text, and for voice captions, not for speed. Asked by speech.cpp to speak a paragraph of 30 sentences, each continuing the speech before it, PDD4 was heard at a CER of 5.61% and MF at 6.89%.
 - PDD2 runs about 1.3 times as fast as MF. It sounds slightly less natural, though, and slurs words when it continues long speech (a CER of 19.9% on the same paragraph). Use it for a short text that should come sooner.
 - The PDD files also hold two distilled, smaller decoders of the codec. `--codec-decoder w768-48k` or `w384-48k` turns the latent into audio faster. `w768-48k` sounds as the original decoder does; `w384-48k` slightly less natural.
+- All four models can use [Aratako's Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) with `--codec-decoder fast-24k`. The first use downloads about 37 MB. `say` writes a 24 kHz WAVE file. Keep the default 48 kHz decoder to preserve higher frequencies.
 - To use a voice made with v5-Small or PDD on MF, make a voice file from speech made in it.
 - A name alone uses the Q8_0 file; `:f16`, as in `irodori-tts-v5-mf:f16`, uses the F16 one.
 - The model files are kept in speech.cpp's folder, so speech.cpp can share them.

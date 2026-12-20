@@ -137,7 +137,7 @@ private:
     }
 
     void silence(double seconds) {
-        const std::vector<float> zeros((size_t) std::lround(seconds * synth_.sample_rate()), 0.0f);
+        const std::vector<float> zeros((size_t) std::lround(seconds * synth_.output_rate(base_)), 0.0f);
         pass(zeros.data(), (int64_t) zeros.size());
     }
 

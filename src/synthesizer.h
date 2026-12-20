@@ -15,6 +15,7 @@
 #include "duration.h"
 #include "encoder.h"
 #include "gguf.h"
+#include "fast-decoder.h"
 #include "kernels.h"
 #include "sampler.h"
 #include "speaker.h"
@@ -65,6 +66,7 @@ struct Request {
     LengthOptions length;
     std::optional<Guidance> guidance;  // none for the model's own; only RF takes guidance
     std::optional<TailCut> tail;       // none for the model's own
+    bool native_rate = false;  // keep the fast decoder at 24 kHz where the output accepts it
     std::string decoder = kOwnDecoder;  // the codec's (codec_decoder), one of the synthesizer's decoders()
     /** The sampler's noise [frames, 32] and, in noise mode, the speaker's draw, instead of the seed's (for checks). */
     std::vector<float> noise, speaker_draw;
@@ -83,7 +85,7 @@ void configure_low_memory_allocator();
 class Synthesizer {
 public:
     /** `kernels` the set, run f32 by the encoders and the duration predictor; the DiT and the codec at `p`. */
-    Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory = false);
+    Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory = false, std::string fast_path = {});
 
     /**
      * A synthesizer that multiplies `base`'s packed weights and keeps its own buffers, caches and speaker encoder, so
@@ -129,6 +131,7 @@ public:
     /** The decoders of the codec that a request chooses from, its own first (codec_decoders()). */
     const std::vector<std::string> & decoders() const { return decoders_; }
 
+    int output_rate(const Request & r) const { return r.native_rate && r.decoder == kFastDecoder ? 24000 : sample_rate_; }
     bool low_memory() const { return low_memory_; }
     int sample_rate() const { return sample_rate_; }
     bool guided() const { return sampler_config_.flow == Flow::Rf; }
@@ -175,6 +178,8 @@ private:
     std::optional<Codec> codec_;
     std::vector<std::string> decoders_;
     std::map<std::string, Codec> distilled_;  // those asked for so far, each lane's its own
+    std::string fast_path_;
+    std::optional<FastDecoder> fast_;
     SamplerConfig sampler_config_;
     LengthLimits length_limits_;
     int sample_rate_ = 0, codec_hop_ = 0;

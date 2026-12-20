@@ -179,6 +179,10 @@ bool Options::boolean(const std::string & name) const { return known(name) && sp
 
 void Options::check(const std::string & name, const JsonScalar & value) const {
     const auto it = specs_.find(name);
+    if (name == "codec_decoder" && std::get_if<std::string>(&value) && std::get<std::string>(value) == kFastDecoder &&
+        std::find(synth_.decoders().begin(), synth_.decoders().end(), kFastDecoder) == synth_.decoders().end()) {
+        throw RequestError("unsupported", "run irodori-cpu pull fast-24k before starting the worker or server", name);
+    }
     if (it == specs_.end() || !it->second.taken) {
         const std::string why = name == "original_text"     ? "; it continues no speech"
                                 : name == "codec_decoder"   ? "; its file holds the codec's own decoder alone"

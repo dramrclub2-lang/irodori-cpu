@@ -20,6 +20,7 @@ option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
 add_library(irodori STATIC
     src/gguf.cpp
     src/codec.cpp
+    src/fast-decoder.cpp
     src/codec-conv.cpp
     src/dit.cpp
     src/linear.cpp
@@ -201,6 +202,9 @@ endif()
 
 add_executable(gguf-dump tools/gguf-dump.cpp)
 target_link_libraries(gguf-dump PRIVATE irodori)
+
+add_executable(fast-decoder-check tests/fast-decoder-check.cpp)
+target_link_libraries(fast-decoder-check PRIVATE irodori)
 
 add_executable(codec-check tests/codec-check.cpp)
 target_link_libraries(codec-check PRIVATE irodori)

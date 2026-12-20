@@ -215,6 +215,10 @@ def decoders(binary, model):
         for a in map(json.loads, result.stdout.splitlines()):
             if a["type"] == "chunk":
                 audio[a["id"]] = audio.get(a["id"], b"") + base64.b64decode(a["pcm"])
+            elif a["type"] == "end":
+                assert a["samples"] * 2 == len(audio[a["id"]])
+                if a["codec_seconds"] > 0:
+                    assert a["stages"]["codec"][0] > 0
             elif a["type"] == "error":
                 errors[a["id"]] = (a["error"]["code"], a["error"]["option"])
         return audio, errors
@@ -238,7 +242,12 @@ def decoders(binary, model):
         for name in names[1:]:
             out = Path(tmp) / "say.wav"
             subprocess.run([binary, "say", model, *FLAGS, "--text", TEXT, "--seed", str(SEED), "--codec-decoder", name, "-o", out], check=True)
-            assert frames(out) == audio["0-" + name], name
+            expected = audio["0-" + name]
+            if name == "fast-24k":
+                with wave.open(str(out)) as w:
+                    assert w.getframerate() == 24000
+                expected = memoryview(expected).cast("h")[::2].tobytes()
+            assert frames(out) == expected, name
             # As a worker's flag it is the default of every request.
             assert answer([{"id": "default"}], "--codec-decoder", name)[0]["default"] == audio["0-" + name], name
     print(f"codec_decoder {', '.join(names[1:])}: the own decoder's length and other audio, the same with --parallel 2, --low-memory and "

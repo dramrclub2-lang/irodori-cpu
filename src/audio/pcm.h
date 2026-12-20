@@ -5,15 +5,16 @@
 
 namespace irodori {
 
+std::vector<float> upsample_24k(const std::vector<float> & input, size_t samples);
+
 class PcmEncoder {
 public:
-    explicit PcmEncoder(int sample_rate);
+    explicit PcmEncoder(int sample_rate, int input_rate = 48000);
     void write(const float * samples, size_t n, std::string & out);
     void finish(std::string & out);
 
 private:
     void decimate(std::string & out);
-    static constexpr size_t radius = 127;
     std::vector<float> pending_;
 };
 

@@ -18,7 +18,7 @@ const char * kUsage =
     "  serve MODEL [MODEL] [options]    serves OpenAI's speech API over HTTP on 127.0.0.1:8080\n"
     "  say MODEL --text TEXT -o OUT.wav speaks a text into a WAVE file\n"
     "  options MODEL [--json]           lists the options a request and the command line take\n"
-    "  pull NAME[:TYPE]...              fetches models and prints their paths\n"
+    "  pull NAME[:TYPE]...              fetches models or fast-24k and prints their paths\n"
     "  voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf\n"
     "                                   makes a voice file from recordings\n"
     "  update [--check]                 installs the latest release\n"

@@ -198,6 +198,7 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
     const Voice voice = none ? Voice{} : synth.load_voice(o.voice);
     synth.release_speaker_encoder();
     Request r = options.request(o.text, flag_values(o, options, false), 0);
+    r.native_rate = true;
     if (!o.original_audio.empty()) {
         const Wav wav = read_wav(o.original_audio);
         auto preceding = std::make_shared<Preceding>();
@@ -209,8 +210,8 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
     const Spoken spoken = speak_text(synth, r, o.text, voice, none, Split::Refused,
                                      [&](const float * s, int64_t n) { samples.insert(samples.end(), s, s + n); });
     const Synthesizer::Result & result = spoken.totals;
-    write_wav(o.out, samples, synth.sample_rate());
-    const double seconds = (double) samples.size() / synth.sample_rate();
+    write_wav(o.out, samples, synth.output_rate(r));
+    const double seconds = (double) samples.size() / synth.output_rate(r);
     const double total = result.text_seconds + result.sampling_seconds + result.codec_seconds;
     // The text's seconds are all before the sampling, of which a continuation's audio takes its own.
     const double history = result.stages.seconds[(int) Stage::History];
@@ -238,14 +239,18 @@ int serve(int argc, char ** argv) {
             std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
                          threads_reason().c_str(), lanes.c_str(), o.low_memory ? ", low-memory" : "");
         }
+        const bool fast = std::any_of(o.flags.begin(), o.flags.end(), [](const auto & f) {
+            return f.first == "codec_decoder" && f.second == kFastDecoder;
+        });
+        o.fast_path = fast_decoder_file(fast && command != "options").string();
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));
         if (command == "options") {
             // A low-memory synthesizer packs nothing; the options need only the file's keys.
-            const Synthesizer synth(model, kernels, o.precision, true);
+            const Synthesizer synth(model, kernels, o.precision, true, o.fast_path);
             return options_command(o, Options(model, synth), info_name(model, synth));
         }
-        Synthesizer synth(model, kernels, o.precision, o.low_memory);
+        Synthesizer synth(model, kernels, o.precision, o.low_memory, o.fast_path);
         const Options options(model, synth);
         return command == "worker" ? worker(o, synth, options, model) : say_command(o, synth, options);
     } catch (const std::exception & e) {

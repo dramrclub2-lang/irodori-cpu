@@ -29,7 +29,7 @@ MODEL には `.gguf` のファイルのパスか、`irodori-tts-v5-mf`、`irodor
 
 ## リクエストのオプション
 
-speech.cpp の Irodori-TTS と同じ名前、同じ範囲です。`irodori-cpu options MODEL` を実行すると、そのモデルが受け付けるオプションの名前、型、範囲、既定値と、コマンドのオプションを表示します。`--json` を付けると、同じ内容を JSON で書きます。`worker` ではリクエストの JSON の項目として、`say` と `worker` のコマンドラインでは `--steps 8` のようにハイフンでつないだ名前で渡します。コマンドラインの値は、すべてのリクエストの既定値になります。各項目の意味と既定値は speech.cpp の [Irodori-TTS のページ](https://github.com/nyosegawa/speech.cpp/blob/main/docs/models/irodori-tts.md)にあります。既定値はモデルのファイルに書かれた公式の値を使います。
+`irodori-cpu options MODEL` を実行すると、そのモデルが受け付けるオプションの名前、型、範囲、既定値と、コマンドのオプションを表示します。`--json` を付けると、同じ内容を JSON で書きます。`worker` ではリクエストの JSON の項目として、`say` と `worker` のコマンドラインでは `--steps 8` のようにハイフンでつないだ名前で渡します。コマンドラインの値は、すべてのリクエストの既定値になります。各項目の意味と既定値は speech.cpp の [Irodori-TTS のページ](https://github.com/nyosegawa/speech.cpp/blob/main/docs/models/irodori-tts.md)にあります。既定値はモデルのファイルに書かれた公式の値を使います。
 
 すべてのモデルが受け付けるもの:
 
@@ -52,11 +52,27 @@ v5-Small と PDD の2つが受け付けるもの:
 |---|---|
 | `voice_caption` | `voice` が `none` のときに、声を言葉で指定する(例: 「落ち着いた低い声の中年男性」) |
 
-PDD の2つだけが受け付けるもの:
+### 音声を作る decoder を選ぶ
 
-| 名前 | 意味 |
+`codec_decoder` は、モデルが作った潜在表現を音声に戻す方法を選びます。省くと、これまでと同じ `original` を使います。選べる decoder が1つだけのときは、この項目を省いてください。
+
+| 値 | 使えるモデルと音声の違い |
 |---|---|
-| `codec_decoder` | 潜在を音声に戻す decoder。`original`(既定、codec のもの)、`w768-48k`、`w384-48k` のどれか。後の2つは DeNA が蒸留した decoder で、チャンネルが少ないぶん速い。`w768-48k` は `original` と同じように聞こえ、`w384-48k` は少し自然さが落ちる。初めて使うときに重みを並べ直して、そのあとは持ち続ける |
+| `original` | どのモデルにも入っている 48 kHz の decoder です。 |
+| `w768-48k`、`w384-48k` | PDD の2つに入っている DeNA の軽量版です。どちらも 48 kHz で、`w384-48k` は速いぶん少し自然さが落ちます。 |
+| `fast-24k` | どのモデルでも使えます。Aratako の Fast Decoder が 24 kHz の音声を作ります。12 kHz より高い音は入りません。 |
+
+```sh
+irodori-cpu say irodori-tts-v5-mf --codec-decoder fast-24k --voice none --text "明日は晴れるそうです。" -o fast.wav
+```
+
+`--codec-decoder fast-24k` を付けると、初回に公式の重みから約 37 MB を取得して、モデルと同じ保存先に GGUF として置きます。Python は要りません。低い精度にすると音質が落ちるため、`--precision` の指定にかかわらず、この decoder は公式実装と同じ `f32` で計算します。
+
+`worker` や `serve` でリクエストごとに切り替えるときは、起動前に `irodori-cpu pull fast-24k` を実行してください。起動後は `"codec_decoder":"fast-24k"` を送ったときだけ使います。起動時に `--codec-decoder fast-24k` を付けた場合は、こちらが既定になります。
+
+`say` は 24 kHz の WAVE を書きます。`serve` で 24 kHz の PCM を指定したときも、そのまま返します。`worker` と `serve` の 48 kHz 出力では、サンプリングレートを 48 kHz に変換します。音量が大きいところでは、公式実装と同じく、16ビットで表せる範囲を超えた波形の先端が切れることがあります。
+
+### ガイダンス
 
 v5-Small だけが受け付けるもの:
 
