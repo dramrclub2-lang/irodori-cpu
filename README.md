@@ -27,7 +27,7 @@
 
 irodori-cpu は、日本語の音声合成モデル [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) の v5-Small と v5-Small-MF、DeNA が v5-Small を蒸留した PDD 版の2つを、GPU のないコンピュータで動かすプログラムです。録音した人の声で読み上げることも、声や話し方を言葉で指定することもできます。
 
-- **CPU だけで速く動きます。** 4 vCPU の AMD EPYC では、v5-Small-MF が1秒で12秒分の音声を作ります。精度を `f32` にしても3.7秒分で、speech.cpp を CPU で動かすより約9.8倍速く動きます。
+- **CPU だけで速く動きます。** AMD EPYC 9R45 の4コアで MF を使うと、1秒で23秒分の音声を作れます。`--codec-decoder fast-24k` を付けると42秒分になります。
 - **バイナリ1つで動きます。** Python も CUDA も要りません。モデルは初めて使うときに取得します。
 - **speech.cpp の worker の代わりに使えます。** `speech worker` と同じ JSON Lines でやりとりし、モデルのファイルと voice file も共通です。
 - **公式の実装と照合しています。** テキストの正規化から音声まで、各段階の出力を公式の実装と比べています。
@@ -82,7 +82,7 @@ https://github.com/nyosegawa/irodori-cpu で「今日はいい天気ですね。
 
 エージェントが irodori-cpu を入れて読み上げ、音声のファイルを渡します。作った音声と声は `/home/hatch/irodori/` に保存されるので、VM が入れ替わっても消えません。
 
-ふだんの読み上げには MF と Fast Decoder を使います。「高音質で」と頼むと、元の 48 kHz の音声を使います。短い文を「生成時間を最優先で」と頼むと、PDD2 と Fast Decoder を使います。「早口で」と頼むと話すテンポが上がります。
+ふだんの読み上げには MF と Fast Decoder を使います。「高音質で」と頼むと、元の 48 kHz の音声を使います。短い文の読み上げで「生成時間を最優先で」と頼むと、PDD2 と Fast Decoder を使います。「早口で」と頼むと話すテンポが上がります。
 
 ほかにも次のように頼めます。どの頼み方でも、最初にこのリポジトリの URL を書きます。
 
@@ -92,7 +92,7 @@ https://github.com/nyosegawa/irodori-cpu で「今日はいい天気ですね。
 
 本人の同意なく、ほかの人の声をまねてはいけません。
 
-Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD EPYC 9D25 の VM で20文(約140秒分)を読ませると、1秒あたり約3.4秒分の音声を作りました(0.1.8、v5-Small-MF、`int8`、2スレッド)。CPU の違う VM に当たると、2倍ほど遅くなることがあります。
+Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD EPYC 9D25 で MF と元の decoder を使うと、1秒で3.6秒分の音声を作れました(0.2.0、20文、`int8`、2スレッド、2026年12月17日)。Fast Decoder は Muse ではまだ測っていません。
 
 ## モデル
 
@@ -109,7 +109,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 - PDD4 の速さは MF と変わりません。速さのためではなく、長い文章の続きを話させたときの正確さと、voice caption のために入れています。speech.cpp で30文の段落を、前の音声の続きとして少しずつ話させたときの聞き取りの誤り(CER)は、PDD4 が5.61%、MF が6.89%でした。
 - PDD2 は MF の約1.3倍の速さで動きます。ただ、自然さが少し落ち、長い音声の続きを話させると言葉が崩れます(同じ段落で CER 19.9%)。短い文を早く作りたいときに使います。
 - PDD のファイルには、codec の decoder を小さく蒸留したものが2つ入っています。`--codec-decoder w768-48k` か `w384-48k` を付けると、潜在を音声に戻す計算が速くなります。`w768-48k` は元の decoder と同じように聞こえ、`w384-48k` は少し自然さが落ちます。
-- コマンドを直接使うときは、どのモデルでも `--codec-decoder fast-24k` を付けると [Aratako の Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) で音声を作れます。初回に約 37 MB 取得します。`say` は 24 kHz の WAVE を書きます。高い音まで残したいときは、既定の 48 kHz を使ってください。
+- コマンドでは、どのモデルでも `--codec-decoder fast-24k` で [Aratako の Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) で音声を作れます。初回に約 37 MB 取得します。`say` は 24 kHz の WAVE を書きます。高い音まで残したいときは、既定の 48 kHz を使ってください。
 - v5-Small や PDD で作った声を MF で使うには、その声で読ませた音声から voice file を作ります。
 - 名前だけを渡すと Q8_0 のファイルを使います。`irodori-tts-v5-mf:f16` のように `:f16` を付けると F16 のファイルを使います。
 - モデルのファイルは speech.cpp と同じフォルダに置くので、speech.cpp と共有できます。
@@ -130,9 +130,23 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 
 ## 精度と速度
 
+速さは、1秒あたりに作れる音声の秒数(RTFx)で表します。AWS の c8a.xlarge(AMD EPYC 9R45)で、worker に同じ声で20文(144.6秒分)を読ませました。Q8_0 を `int8` で使い、読み込みを除いて3回測った中央値です(2026年12月20日)。2スレッドの列では、Muse に合わせて CPU の使用量を制限しました。
+
+| モデル | decoder | 4スレッド | 2スレッド、CPU 上限150% |
+|---|---|---:|---:|
+| MF | `original` | 23.2 | 9.7 |
+| MF | `fast-24k` | 41.6 | 18.0 |
+| PDD2 | `original` | 29.1 | 12.2 |
+| PDD2 | `fast-24k` | 65.1 | 29.1 |
+| PDD2 | `w384-48k` | 62.0 | 27.2 |
+| PDD4 | `fast-24k` | 41.7 | 18.0 |
+| PDD4 | `w384-48k` | 40.4 | 17.2 |
+
+Fast Decoder は1文をまとめて音声にします。最初の音声が最も早く届いたのは、PDD2 と `w384-48k` の組み合わせでした。[最初の音声が届くまでの時間と聞き取りの誤り](docs/accuracy.md#fast-decoder-の速度と聞き取りの誤り)もご覧ください。
+
 `--precision` で、DiT と codec の行列積の精度を選べます。既定の `int8` がいちばん速く、メモリーも少なく済みます。`f32` は、公式の実装にいちばん近い音声を出します。`int8` と `bf16` の音声は、`f32` と比べると同じ文を別のテイクで読んだように聞こえますが、聞き取りやすさは変わりません。x86 では、どの精度も AVX-512F/BW/VL か AVX2 があれば動きます。AVX512_VNNI がある CPU では `int8` が数倍速くなり、AMX がある Linux の Xeon では `int8` と `bf16` の積を AMX で計算します。AVX2 の CPU では、`int8` は `f32` の1.3倍ほどの速さで、`bf16` は `f32` より速くなりません。ARM の CPU では、dotprod か i8mm があると `int8` が速くなります。
 
-GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませた結果です(2026年12月17日)。速さは、1秒あたりに作れる音声の秒数(RTFx)で表しています。
+以下の精度別の表は、GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませた結果です(2026年12月17日)。速さは同じマシンで測った値どうしで比べてください。
 
 | | `f32` | `bf16` | `int8` |
 |---|---|---|---|
@@ -166,6 +180,6 @@ PDD の2つと蒸留した decoder も、同じ VM で `int8` にして測りま
 
 irodori-cpu のコードは Apache License 2.0 です([LICENSE](LICENSE))。
 
-モデルのファイルは、[speech.cpp](https://github.com/nyosegawa/speech.cpp) が変換して Hugging Face に置いたものです。中身は Aratako の [Irodori-TTS v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) か [v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) か、DeNA の [PDD 4ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) か [2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)と、codec の [Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim) と、テキストのエンコーダです。PDD のファイルには、DeNA が蒸留した codec の [decoder](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder) も入っています。どれも MIT License です。
+モデルのファイルは、[speech.cpp](https://github.com/nyosegawa/speech.cpp) が変換して Hugging Face に置いたものです。中身は Aratako の [Irodori-TTS v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) か [v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) か、DeNA の [PDD 4ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) か [2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)と、codec の [Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim) と、テキストのエンコーダです。PDD のファイルには、DeNA が蒸留した codec の [decoder](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder) も入っています。どれも MIT License です。追加で選べる [Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) は Aratako の配布元から直接取得します。こちらも MIT License です。
 
 Irodori-TTS には倫理上の制限があります。本人の同意なく声をまねることと、人をだます音声を作ることは禁じられています。使う前にモデルカードを読んでください。
