@@ -28,7 +28,9 @@ are in the private repository nyosegawa/irodori-cpu-plan (`measurements/`, `open
 
 ## 3. Check the output
 
-On the development machine, with the AVX-512 kernels and again under `IRODORI_KERNELS=plain`:
+Use the EC2 instance type and region in AGENTS.md. Check `lscpu -e` and `lscpu` for separate cores and CPU flags.
+Stop the test instance when the checks and measurements end, even on failure. Run these checks with the AVX-512
+kernels and again under `IRODORI_KERNELS=plain`:
 
 - `build/kernels-check`: every kernel against the plain one, at every precision and weight type.
 - The stage checks against the official dumps: `build/<stage>-check <model.gguf> <dump dir>...` for `text`, `voice`,
@@ -37,6 +39,8 @@ On the development machine, with the AVX-512 kernels and again under `IRODORI_KE
   official code differs as much from itself (its weights rounded as the file's are, or another device).
 - The dumps come from speech.cpp's `reference/irodori-tts-v5/dump.py` (its usage is at its top) and the cases of
   `text_cases.py`; keep them on the development machine, outside the repository.
+- For the Fast Decoder, follow `tests/fast-decoder-dump.py` and compare the native 24 kHz samples with
+  `fast-decoder-check`. Pull `fast-24k` before running the worker and server checks so they exercise it.
 - A change that rounds differently (another order of sums, a lower precision) is also judged as heard:
   `bench/cer.py`, speech-bench's 20 Japanese sentences with seeds 1 and 2, before and after.
 

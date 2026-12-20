@@ -56,7 +56,7 @@ README.en.md is plain English with short sentences, and says the same as README.
 ## Numbers
 
 - A number comes from a measurement recorded in irodori-cpu-plan, with its machine and date there. A page gives
-  the machine in one phrase (GCP の c4d-highcpu-4) and the date once per table.
+  the machine in one phrase (AWS の c8a.xlarge) and the date once per table.
 - Speed is RTFx, the seconds of speech made in one second, explained once per page. Memory in GiB, files in GB.
 - A number is the current release's. When a change moves it, measure it again (speed-up skill) and replace it; a page
   never shows the previous value or what changed.

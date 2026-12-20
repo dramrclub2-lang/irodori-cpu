@@ -1,6 +1,6 @@
 ---
 name: release
-description: Release a new version of irodori-cpu. Covers what must be true before it, choosing the version, raising it in CMakeLists.txt, the tag that builds the Linux x64 archive and SHA256SUMS as a draft, the maintainer's signature that publishes it, the keys, and checking the published release on a Linux machine as a new user meets it, `update` from the previous release included. Use when asked to release, publish, cut or tag a version, bump the version, or check that install.sh or `update` works (リリース、バージョンを上げる、タグを打つ、署名、公開、インストールを確かめる、update を試す). Not for measuring or speeding up (speed-up) or for rewriting the README or docs (docs).
+description: Release a new version of irodori-cpu. Covers what must be true before it, choosing the version, raising it in CMakeLists.txt, the tag that builds the Linux and macOS archives and SHA256SUMS as a draft, the maintainer's signature that publishes it, the keys, and checking the published release on a Linux machine as a new user meets it, `update` from the previous release included. Use when asked to release, publish, cut or tag a version, bump the version, or check that install.sh or `update` works (リリース、バージョンを上げる、タグを打つ、署名、公開、インストールを確かめる、update を試す). Not for measuring or speeding up (speed-up) or for rewriting the README or docs (docs).
 ---
 
 # Releasing irodori-cpu
@@ -22,8 +22,9 @@ irodori-cpu compares its version with the latest tag, and a moved tag would inst
 - The numbers the README and docs give are of the code being released. The commit that moves one measures it again and
   replaces it (speed-up and docs skills), so a release measures nothing and takes minutes: the tag, CI, the signature
   and the checks of section 4. If a change left a number behind, measure it with `bench/readme-numbers.py` before
-  tagging, the precisions on two machines at once (2026-12-15: 8 vCPUs of C4D per region, so two c4d-highcpu-4 in one
-  region), and say in irodori-cpu-plan which rows came from which machine.
+  tagging. Use the EC2 machine in AGENTS.md and record which rows came from which machine in irodori-cpu-plan.
+- Run `python3 tests/read-aloud-check.py build/irodori-cpu PREVIOUS` with the previous release's binary in place
+  of PREVIOUS. The skill on main can reach a user before the binary does.
 
 ## 2. The version
 
@@ -51,8 +52,9 @@ not move the tag.
 Before asking, time the draft's binary, since CI's compiler is not the one the README's numbers were measured with:
 download its Linux x64 archive (`gh release download vX.Y.Z -p '*linux-x64.tar.gz'`), copy it to the development machine, and run its
 worker and the previous release's through `bench/worker-bench.py` on the 20 sentences, alternately, at int8 and f32
-(`--threads 2`, pinned to two cores with `taskset -c 0,1`; a few minutes). It must run as fast as the README says,
-within a few percent, and not slower than the previous release unless a change meant it. 0.1.6 passed every other
+(`--threads 2`, pinned to separate cores after checking `lscpu -e`). Compare medians over at least three rounds
+on the same boot. Also check Fast Decoder on the draft. Compare the draft to the README on matching hardware,
+thread count and quota. Investigate any unexplained slowdown from the previous release or the local build. 0.1.6 passed every other
 check and ran at 0.6 of 0.1.5's speed, as GCC 11 compiled its int8 tile badly; the release cannot change once
 published, so 0.1.7 replaced it.
 
@@ -98,12 +100,11 @@ bash install-check.sh ref.wav --expect X.Y.Z --from <previous> # an existing use
 ```
 
 Each run installs into an empty, temporary home folder and prints a line per check, the signature's included; its exit
-status is the number of checks that failed. Add `--fresh-models` once in a while to fetch the model as a new user does (1.65 GB). The first
-release has no previous one, so the `--from` run waits for the second.
+status is the number of checks that failed. Add `--fresh-models` once in a while to fetch the model as a new user does (1.65 GB). Python 3 checks that Fast Decoder produces non-silent audio at 24 kHz.
 
-Since 0.2.0 the release has archives for Linux arm64 and macOS arm64 too: run the first line on a Mac with Apple
-silicon (this folder's Mac will do) and, when one is at hand, on a Linux arm64 machine. The `--from` run on them waits
-for the second release that has their archives.
+Since 0.2.0 the release has archives for Linux arm64 and macOS arm64 too: run both lines on a Mac with Apple
+silicon (this folder's Mac will do) and, when one is at hand, on a Linux arm64 machine. Skip `--from` if the
+previous release had no archive for that platform.
 
 A cloud machine is stopped when the checks end, whatever they found.
 

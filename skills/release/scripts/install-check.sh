@@ -1,6 +1,6 @@
 #!/bin/bash
-# Checks a published release as a new user meets it, on Linux x86-64: install.sh from main through curl into an empty
-# home folder, its signature checked, then --version, update --check, pull, voice, say at f32 and int8, and a worker's
+# Checks a published release as a new user meets it: install.sh from main through curl into an empty
+# home folder, its signature checked, then --version, update --check, pull, voice, say at f32 and int8, Fast Decoder at 24 kHz, and a worker's
 # answer and refusal.
 # With --from X.Y.Z it first installs that release and checks that `irodori-cpu update` moves it to the latest.
 #
@@ -28,7 +28,9 @@ done
 
 H=$(mktemp -d "${TMPDIR:-/tmp}/irodori-cpu-home.XXXXXX")
 trap 'rm -rf "$H"' EXIT
-models=${SPEECH_MODEL_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/speech.cpp/models}
+cache=${XDG_CACHE_HOME:-$HOME/.cache}
+if [ "$(uname -s)" = Darwin ]; then cache="$HOME/Library/Caches"; fi
+models=${SPEECH_MODEL_DIR:-$cache/speech.cpp/models}
 [ "$fresh" = yes ] && models=$H/models
 I=$H/.local/bin/irodori-cpu
 # IRODORI_RELEASE_REPOSITORY names another repository for a rehearsal of the release steps.
@@ -75,6 +77,17 @@ for p in f32 int8; do
   out=$(run "$I say irodori-tts-v5-mf --voice me.voice.gguf --precision $p --text '明日の東京は晴れです。' -o $p.wav"); echo "$out"
   check "say at $p" "$( [ -s "$H/$p.wav" ] && echo "$out" | grep -q 'RTFx' && echo yes || echo no)"
 done
+out=$(run "$I say irodori-tts-v5-mf --codec-decoder fast-24k --voice me.voice.gguf --text '明日の東京は晴れです。' -o fast.wav")
+echo "$out"
+if python3 - "$H/fast.wav" <<'PYTHON'
+import sys, wave
+with wave.open(sys.argv[1], "rb") as audio:
+    if audio.getframerate() != 24000 or not any(audio.readframes(audio.getnframes())):
+        sys.exit(1)
+PYTHON
+then check "fast decoder at 24 kHz" yes
+else check "fast decoder at 24 kHz" no
+fi
 requests='{"type":"synthesize","id":"1","text":"こんにちは。","voice":"me","seed":3}
 {"type":"synthesize","id":"2","text":"こんにちは。","voice":"you"}'
 out=$(printf '%s\n' "$requests" > "$H/requests.jsonl"; run "$I worker irodori-tts-v5-mf --add-voice me=me.voice.gguf < requests.jsonl 2>/dev/null" | cut -c1-120)
