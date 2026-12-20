@@ -57,8 +57,11 @@ Build with `cmake -B build && cmake --build build -j`.
 - Muse's VM: 4 vCPU but about 1.5 CPUs of work, so it runs with `--threads 2 --precision int8`. The host is an AMD
   EPYC 9D25 or an Intel Xeon 8321HC. All processes together get about 5.5 GiB. Only `/home/hatch` survives a
   replacement. It runs as root behind a proxy: keep its environment, and give tar `--no-same-owner`.
-- The development machine: a GCP `c4d-highcpu-4` (Zen 5, 2 cores with SMT). CPUs 0 and 2 are one core, so two cores
-  are `taskset -c 0,1`. `CPUQuota=150%` with 2 threads stands for Muse. Stop it after use.
+- For cloud tests, prefer AWS EC2 in Tokyo (`ap-northeast-1`). Run the usual x86 benchmarks on a `c8a.xlarge`
+  (Zen 5, 4 physical cores, no SMT) with default tenancy and no other workloads. Check the CPU topology with
+  `lscpu -e` and stop the instance after use.
+- Earlier GCP `c4d-highcpu-4` runs used 2 physical cores with SMT. Rerun the baseline on AWS before judging a
+  change. On either machine, 2 threads on separate cores under `CPUQuota=150%` approximate Muse's CPU allowance.
 
 ## Measuring
 
