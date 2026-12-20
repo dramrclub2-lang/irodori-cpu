@@ -109,7 +109,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 - PDD4 の速さは MF と変わりません。速さのためではなく、長い文章の続きを話させたときの正確さと、voice caption のために入れています。speech.cpp で30文の段落を、前の音声の続きとして少しずつ話させたときの聞き取りの誤り(CER)は、PDD4 が5.61%、MF が6.89%でした。
 - PDD2 は MF の約1.3倍の速さで動きます。ただ、自然さが少し落ち、長い音声の続きを話させると言葉が崩れます(同じ段落で CER 19.9%)。短い文を早く作りたいときに使います。
 - PDD のファイルには、codec の decoder を小さく蒸留したものが2つ入っています。`--codec-decoder w768-48k` か `w384-48k` を付けると、潜在を音声に戻す計算が速くなります。`w768-48k` は元の decoder と同じように聞こえ、`w384-48k` は少し自然さが落ちます。
-- コマンドでは、どのモデルでも `--codec-decoder fast-24k` で [Aratako の Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) で音声を作れます。初回に約 37 MB 取得します。`say` は 24 kHz の WAVE を書きます。高い音まで残したいときは、既定の 48 kHz を使ってください。
+- どのモデルでも、`--codec-decoder fast-24k` を付けると [Aratako の Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) で音声を作れます。初回に約 37 MB の重みを取得します。`say` は 24 kHz の WAVE を書きます。高い音まで残したいときは、既定の 48 kHz を使ってください。
 - v5-Small や PDD で作った声を MF で使うには、その声で読ませた音声から voice file を作ります。
 - 名前だけを渡すと Q8_0 のファイルを使います。`irodori-tts-v5-mf:f16` のように `:f16` を付けると F16 のファイルを使います。
 - モデルのファイルは speech.cpp と同じフォルダに置くので、speech.cpp と共有できます。
