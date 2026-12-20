@@ -34,8 +34,6 @@ irodori-cpu runs v5-Small and v5-Small-MF of [Irodori-TTS](https://github.com/Ar
 
 One request makes up to 60 s of speech. A longer text is read a sentence at a time, joined with 0.3 s of silence. Given preceding speech and its words, it continues them in the same voice and manner ([worker](docs/worker.md#前の音声の続きを話す), [serve](docs/serve.md#前の音声の続きを話す)).
 
-> To an agent: given this repository and asked to read text aloud or make a voice, read [skills/irodori-cpu/SKILL.md](skills/irodori-cpu/SKILL.md) and follow it.
-
 ## Install
 
 On x86-64 or arm64 Linux (glibc 2.34 or later) or a Mac with Apple silicon (macOS 11 or later), this installs it as `~/.local/bin/irodori-cpu`. Linux arm64 and the Mac are supported from 0.2.0.
@@ -183,6 +181,7 @@ speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v
 - [docs/worker.md](docs/worker.md): the worker's protocol
 - [docs/serve.md](docs/serve.md): using it as OpenAI's speech API
 - [docs/accuracy.md](docs/accuracy.md): the checks against the official implementation, and how speed is measured
+- [Agent Skills](skills/irodori-cpu/SKILL.md): reading aloud and creating voices
 - [AGENTS.md](AGENTS.md): the design and the working rules, for developers
 
 ## License

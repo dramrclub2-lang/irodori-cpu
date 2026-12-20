@@ -34,8 +34,6 @@ irodori-cpu は、日本語の音声合成モデル [Irodori-TTS](https://github
 
 1回のリクエストで作れる音声は60秒までです。それより長い文章は、文に分けて読み、0.3秒の間を空けてつなぎます。前の音声とその言葉を渡すと、同じ声と話し方で続きを話します([worker](docs/worker.md#前の音声の続きを話す)、[serve](docs/serve.md#前の音声の続きを話す))。
 
-> エージェントへ:このリポジトリを渡されて、読み上げや声づくりを頼まれたら、[skills/irodori-cpu/SKILL.md](skills/irodori-cpu/SKILL.md) を読んで、その手順に従ってください。
-
 ## インストール
 
 x86-64 か arm64 の Linux(glibc 2.34 以降)か、Apple シリコンの Mac(macOS 11 以降)で次のコマンドを実行すると、`~/.local/bin/irodori-cpu` に入ります。Linux の arm64 と Mac には 0.2.0 から対応します。
@@ -183,6 +181,7 @@ PDD の2つと蒸留した decoder も、同じ VM で `int8` にして測りま
 - [docs/worker.md](docs/worker.md):worker のプロトコル
 - [docs/serve.md](docs/serve.md):OpenAI の音声合成 API として使う方法
 - [docs/accuracy.md](docs/accuracy.md):公式の実装との照合と、速度の測り方
+- [Agent Skills](skills/irodori-cpu/SKILL.md):読み上げと声づくりの手順(英語)
 - [AGENTS.md](AGENTS.md):開発者向けの設計と作業の決まり(英語)
 
 ## ライセンス
