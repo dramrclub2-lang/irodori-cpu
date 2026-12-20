@@ -33,7 +33,7 @@ else git clone -q --depth 1 https://github.com/nyosegawa/irodori-cpu /home/hatch
 
 If you read this file from anywhere but the clone, read the clone's copy now; it is the one the scripts match. Call
 irodori-cpu as `~/.local/bin/irodori-cpu`, which is often not on an agent's PATH. The first use of a model fetches it
-(1.65 GB, a few minutes); tell the user before it starts.
+(1.65 GB for MF, a few minutes). Reading aloud also fetches a 37 MB decoder on first use. Tell the user before starting.
 
 ## 2. The voice
 
@@ -41,10 +41,10 @@ Choose by what the user gave, and never assume a file the user did not give:
 
 | The user gave | Use |
 |---|---|
-| nothing about the voice | `irodori-tts-v5-mf --voice none`: the model picks a voice |
-| a voice kept before (「この前の声で」, a name in `voices/notes.md`) | `irodori-tts-v5-mf --voice /home/hatch/irodori/voices/<name>.voice.gguf` |
+| nothing about the voice | leave out `--voice`: the model picks a voice |
+| a voice kept before (「この前の声で」, a name in `voices/notes.md`) | `--voice /home/hatch/irodori/voices/<name>.voice.gguf` |
 | a recording (attached, or a path) | a voice file made from it: `irodori-cpu voice REC.wav /home/hatch/irodori/voices/<name>.voice.gguf` |
-| a voice in words (「落ち着いた低い男性の声で」) | for one sentence, `irodori-tts-v5-pdd4 --voice none --voice-caption "..."`; for more, make the voice (step 3) |
+| a voice in words (「落ち着いた低い男性の声で」) | for one sentence, `--model irodori-tts-v5-pdd4` before `--` and `--voice-caption "..."` after it; for more, make the voice (step 3) |
 
 - **A recording** is a WAVE file of one person speaking clearly, without music or other voices, a few seconds to 120 s.
   An attached file is wherever the chat put it; if you cannot find it, ask for it rather than speak in another voice.
@@ -89,10 +89,23 @@ python3 /home/hatch/irodori-cpu/skills/irodori-cpu/scripts/read-aloud.py /home/h
   /home/hatch/irodori/weather.wav --voice /home/hatch/irodori/voices/calm-male.voice.gguf -- --threads 2 --precision int8
 ```
 
+Choose from the user's words. Keep the example's defaults unless they ask for a change.
+
+| Request | What to pass to `read-aloud.py` |
+|---|---|
+| Read aloud, including long texts | Leave the defaults. The script uses MF and tries Fast Decoder. |
+| Finish as soon as possible (「生成時間を最優先」) | Put `--model irodori-tts-v5-pdd2` before `--` for short sentences. Keep MF for long continuations and PDD4 for a voice caption. |
+| Preserve high frequencies, high quality or the original sound | Put `--original` before `--`. The voice candidates in step 3 already use the original decoder. |
+| Speak at a quicker pace (「早口で」) | Put `--speed 1.2` after `--`. Higher values can drop the end of a sentence. |
+
+The script writes 48 kHz WAVE files either way. Fast Decoder makes audio at 24 kHz and the worker converts it
+to 48 kHz, so frequencies above 12 kHz are absent. If the installed version lacks Fast Decoder or the download
+fails, the script reports why it used the slower original decoder. Tell the user when this happens.
+
 - Leave `--voice` out for the model's voice; then add `--seed 1` after `--`, so every sentence is spoken from one seed.
 - On Muse give `--threads 2 --precision int8`: it runs only about 1.5 of its 4 vCPUs, and more threads run slower.
   Elsewhere leave `--threads` out.
-- After `--`: `--instructions "明るく元気な話し方"` for the way of speaking, `--speed 1.2` for the pace, `--seed N` for
+- After `--`: `--instructions "明るく元気な話し方"` for the way of speaking, `--seed N` for
   another take. v5's tags go into the text: `[笑い]明日は晴れです。`
 - Run it in the foreground and wait: on Muse a process left in the background may stop when you end your turn. If it
   stops, run the same command again; it speaks only what is missing.

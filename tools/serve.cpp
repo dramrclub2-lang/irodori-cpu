@@ -154,15 +154,16 @@ std::string command_line_json() {
            "{\"name\":\"low_memory\",\"type\":\"bool\",\"default\":false},{\"name\":\"add_voice\",\"type\":\"string\"}]";
 }
 
-int options_command(const CommandLine & o, const Options & options, const std::string & name) {
+int options_command(const CommandLine & o, const Options & options, const std::string & name, bool can_fetch_fast) {
     bool as_json = false;
     for (const auto & [name, value] : o.flags) {
         if (name != "json" || !value.empty()) throw std::runtime_error("options takes MODEL and --json alone, not --" + name);
         as_json = true;
     }
     if (as_json) {
-        std::printf("{\"model\":%s,\"options\":%s,\"command_line\":%s}\n", json_string(name).c_str(), options.json().c_str(),
-                    command_line_json().c_str());
+        std::printf("{\"model\":%s,\"options\":%s,\"command_line\":%s,\"downloadable_codec_decoders\":[%s]}\n",
+                    json_string(name).c_str(), options.json().c_str(), command_line_json().c_str(),
+                    can_fetch_fast ? json_string(kFastDecoder).c_str() : "");
         return 0;
     }
     std::printf("%s takes these options in a request, and in worker and say as --name, with - for _:\n", name.c_str());
@@ -183,6 +184,7 @@ int options_command(const CommandLine & o, const Options & options, const std::s
         }
         std::printf("  %-26s %-6s %-14s %s\n", l.name.c_str(), l.type.c_str(), l.default_value.c_str(), range.c_str());
     }
+    if (can_fetch_fast) std::printf("Run irodori-cpu pull %s to add --codec-decoder %s.\n", kFastDecoder, kFastDecoder);
     const Precisions run = CommandLine{}.precision;
     std::printf("and these on the command line:\n"
                 "  --threads N                %d (%s)\n"
@@ -249,7 +251,8 @@ int serve(int argc, char ** argv) {
         if (command == "options") {
             // A low-memory synthesizer packs nothing; the options need only the file's keys.
             const Synthesizer synth(model, kernels, o.precision, true, o.fast_path);
-            return options_command(o, Options(model, synth), info_name(model, synth));
+            return options_command(o, Options(model, synth), info_name(model, synth),
+                                   o.fast_path.empty() && synth.supports_fast_decoder());
         }
         Synthesizer synth(model, kernels, o.precision, o.low_memory, o.fast_path);
         const Options options(model, synth);

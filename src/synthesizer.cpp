@@ -87,7 +87,7 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
     latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
     if (std::find(decoders_.begin(), decoders_.end(), kFastDecoder) != decoders_.end())
         throw std::runtime_error("fast-24k is reserved for the separate LFM decoder");
-    if (!fast_path_.empty() && sample_rate_ == 48000 && codec_hop_ == 1920 && latent_dim_ == 32) decoders_.push_back(kFastDecoder);
+    if (!fast_path_.empty() && supports_fast_decoder()) decoders_.push_back(kFastDecoder);
     speaker_dim_ = (int64_t) m_.u64("irodori-tts.speaker.dim");
     tail_.window = (int) m_.u64("irodori-tts.tail.window");
     tail_.std_threshold = (float) m_.f64("irodori-tts.tail.std_threshold");

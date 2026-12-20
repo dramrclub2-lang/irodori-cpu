@@ -82,6 +82,8 @@ https://github.com/nyosegawa/irodori-cpu で「今日はいい天気ですね。
 
 エージェントが irodori-cpu を入れて読み上げ、音声のファイルを渡します。作った音声と声は `/home/hatch/irodori/` に保存されるので、VM が入れ替わっても消えません。
 
+ふだんの読み上げには MF と Fast Decoder を使います。「高音質で」と頼むと、元の 48 kHz の音声を使います。短い文を「生成時間を最優先で」と頼むと、PDD2 と Fast Decoder を使います。「早口で」と頼むと話すテンポが上がります。
+
 ほかにも次のように頼めます。どの頼み方でも、最初にこのリポジトリの URL を書きます。
 
 - **自分の声で読ませる。** 1人が話している数秒から数十秒の録音を WAVE ファイルで添付し、「この録音の声を『わたしの声』として登録して」と頼みます。そのあとは「『わたしの声』で読み上げて」と頼みます。
@@ -107,7 +109,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 - PDD4 の速さは MF と変わりません。速さのためではなく、長い文章の続きを話させたときの正確さと、voice caption のために入れています。speech.cpp で30文の段落を、前の音声の続きとして少しずつ話させたときの聞き取りの誤り(CER)は、PDD4 が5.61%、MF が6.89%でした。
 - PDD2 は MF の約1.3倍の速さで動きます。ただ、自然さが少し落ち、長い音声の続きを話させると言葉が崩れます(同じ段落で CER 19.9%)。短い文を早く作りたいときに使います。
 - PDD のファイルには、codec の decoder を小さく蒸留したものが2つ入っています。`--codec-decoder w768-48k` か `w384-48k` を付けると、潜在を音声に戻す計算が速くなります。`w768-48k` は元の decoder と同じように聞こえ、`w384-48k` は少し自然さが落ちます。
-- どのモデルでも、`--codec-decoder fast-24k` を付けると [Aratako の Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) で音声を作れます。初回に約 37 MB 取得します。`say` は 24 kHz の WAVE を書きます。高い音まで残したいときは、既定の 48 kHz を使ってください。
+- コマンドを直接使うときは、どのモデルでも `--codec-decoder fast-24k` を付けると [Aratako の Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) で音声を作れます。初回に約 37 MB 取得します。`say` は 24 kHz の WAVE を書きます。高い音まで残したいときは、既定の 48 kHz を使ってください。
 - v5-Small や PDD で作った声を MF で使うには、その声で読ませた音声から voice file を作ります。
 - 名前だけを渡すと Q8_0 のファイルを使います。`irodori-tts-v5-mf:f16` のように `:f16` を付けると F16 のファイルを使います。
 - モデルのファイルは speech.cpp と同じフォルダに置くので、speech.cpp と共有できます。
@@ -121,7 +123,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 | `irodori-cpu serve MODEL [MODEL]` | OpenAI の音声合成 API(`/v1/audio/speech`)を HTTP で受け付ける |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | 参照音声から voice file を作る |
 | `irodori-cpu options MODEL [--json]` | モデルが受け付けるオプションの名前、型、範囲、既定値を表示する |
-| `irodori-cpu pull NAME[:TYPE]...` | モデルを取得して、そのパスを表示する |
+| `irodori-cpu pull NAME[:TYPE]...` | モデルや `fast-24k` を取得して、そのパスを表示する |
 | `irodori-cpu update [--check]` | 署名を確かめて最新の版に更新する。`--check` では新しい版があるかだけを表示する |
 
 `say` と `worker` は、speech.cpp と同じ名前のオプション(`--steps`、`--seed`、`--speed` など)を受け付けます。一覧は [docs/options.md](docs/options.md) にあります。

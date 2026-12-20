@@ -25,6 +25,9 @@ there. Without access to it, give the numbers in the commit's body.
   default; a request without it gives the same audio, byte for byte.
 - Which model for what (2026-12-17): v5-Small-MF is the default. PDD2 runs about 1.26 times as fast but slurs long
   continuations. PDD4 runs at MF's speed and is there for accuracy and voice captions, not speed.
+- The reading skill's `read-aloud.py` prefers MF with `fast-24k` and offers `--original` for full bandwidth.
+  Keep voice candidates and the CLI, worker and server defaults on the original decoder. The worker always sends
+  48 kHz PCM. The fast decoder runs at f32 even when the rest of the model uses int8.
 - Kept as they are: no external dependency, models pinned by revision and SHA-256, child processes started by
   posix_spawn without a shell, and CI without `pull_request_target` or caches.
 

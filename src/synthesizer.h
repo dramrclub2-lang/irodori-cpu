@@ -130,6 +130,7 @@ public:
 
     /** The decoders of the codec that a request chooses from, its own first (codec_decoders()). */
     const std::vector<std::string> & decoders() const { return decoders_; }
+    bool supports_fast_decoder() const { return sample_rate_ == 48000 && codec_hop_ == 1920 && latent_dim_ == 32; }
 
     int output_rate(const Request & r) const { return r.native_rate && r.decoder == kFastDecoder ? 24000 : sample_rate_; }
     bool low_memory() const { return low_memory_; }
