@@ -113,7 +113,8 @@ CommandLine parse(int argc, char ** argv) {
             std::string name = a.substr(2);
             std::replace(name.begin(), name.end(), '-', '_');
             // A boolean flag alone means true; whether it is a boolean is known once the model is read.
-            const bool next_is_value = has_inline || (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0);
+            const bool next_is_value = has_inline || (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0 &&
+                                                        std::strcmp(argv[i + 1], "-o") != 0);
             o.flags.push_back({name, next_is_value ? value() : ""});
         } else {
             throw std::runtime_error("unknown argument " + a);

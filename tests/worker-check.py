@@ -241,7 +241,7 @@ def decoders(binary, model):
     with tempfile.TemporaryDirectory() as tmp:
         for name in names[1:]:
             out = Path(tmp) / "say.wav"
-            subprocess.run([binary, "say", model, *FLAGS, "--text", TEXT, "--seed", str(SEED), "--codec-decoder", name, "-o", out], check=True)
+            subprocess.run([binary, "say", model, "--text", TEXT, "--seed", str(SEED), "--codec-decoder", name, *FLAGS, "-o", out], check=True)
             expected = audio["0-" + name]
             if name == "fast-24k":
                 with wave.open(str(out)) as w:
